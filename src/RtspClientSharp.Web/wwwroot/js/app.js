@@ -1,12 +1,19 @@
+import { StreamPlayer } from "./stream-player.js?v=3";
+import { arrange, aspectRatio, fit, fromGeometry, gridBox, gridTiles, nearest, resize, snap, snapLayouts, toGeometry } from "./layout.js?v=3";
+
 const state = {
   wallId: getWallId(),
   wall: null,
   mode: "wall",
-  inspectorTarget: "tile",
+  inspectorTarget: null,
+  positioning: false,
+  savingPlacement: false,
+  polling: false,
+  sessionGeneration: 0,
   selectedTileId: null,
   messages: {},
   locale: localStorage.getItem("stream-wall-locale") || "en",
-  auth: { enabled: false, authenticated: true, readOnly: false },
+  auth: { enabled: false, authenticated: true },
   session: { editor: true, editorProtectionEnabled: false },
   players: new Map(),
   statusByTile: new Map(),
@@ -30,10 +37,11 @@ const iconPaths = {
   close: '<path class="icon-glyph" d="m6 6 12 12M18 6 6 18"></path>',
   trash: '<path class="icon-lid" d="M4 7h16"></path><path class="icon-body" d="M10 11v5M14 11v5M6 7l1 13h10l1-13"></path><path class="icon-handle" d="M9 7V4h6v3"></path>',
   check: '<path class="icon-glyph" d="m5 12 4 4L19 6"></path>',
-  fullscreen: '<path class="icon-corners" d="M8 3H3v5M16 3h5v5M8 21H3v-5M21 16v5h-5"></path>',
   layoutOne: '<rect class="icon-cell" x="4" y="4" width="16" height="16"></rect>',
   layoutTwo: '<rect class="icon-cell" x="4" y="4" width="7" height="7"></rect><rect class="icon-cell" x="13" y="4" width="7" height="7"></rect><rect class="icon-cell" x="4" y="13" width="7" height="7"></rect><rect class="icon-cell" x="13" y="13" width="7" height="7"></rect>',
   layoutThree: '<path class="icon-cells" d="M4 4h4v4H4zM10 4h4v4h-4zM16 4h4v4h-4zM4 10h4v4H4zM10 10h4v4h-4zM16 10h4v4h-4zM4 16h4v4H4zM10 16h4v4h-4zM16 16h4v4h-4z"></path>',
+  layoutFour: `<path fill="currentColor" stroke="none" shape-rendering="crispEdges" d="${Array.from({ length: 16 },
+    (_, i) => `M${2 + (i % 4) * 5.5} ${2 + Math.floor(i / 4) * 5.5}h3.5v3.5h-3.5z`).join("")}"></path>`,
   layoutFocus: '<rect class="icon-primary-cell" x="3" y="3" width="13" height="13"></rect><path class="icon-secondary-cells" d="M18 7h3v3M18 14h3v3M18 10v4"></path>',
   layoutTwoPlusOne: '<rect class="icon-primary-cell" x="4" y="4" width="16" height="7"></rect><rect class="icon-cell" x="4" y="13" width="7" height="7"></rect><rect class="icon-cell" x="13" y="13" width="7" height="7"></rect>',
   layoutCustom: '<path class="icon-cells" d="M4 4h5v5H4zM15 4h5v5h-5zM4 15h5v5H4zM15 15h5v5h-5z"></path><path class="icon-grid" d="M11 4v16M4 11h16"></path>',
@@ -43,6 +51,7 @@ const iconPaths = {
   move: '<path class="icon-axes" d="M12 3v18M3 12h18"></path><path class="icon-arrows" d="m8 7 4-4 4 4M8 17l4 4 4-4M7 8l-4 4 4 4M17 8l4 4-4 4"></path>',
   resize: '<path class="icon-corners" d="M5 5h6M5 5v6M19 19h-6M19 19v-6"></path><path class="icon-diagonals" d="m5 5 6 6M19 19l-6-6"></path>',
   lock: '<rect class="icon-body" x="5" y="10" width="14" height="10" rx="1"></rect><path class="icon-shackle" d="M8 10V7a4 4 0 0 1 8 0v3"></path>',
+  logout: '<path class="icon-body" d="M10 4H4v16h6"></path><path class="icon-arrow" d="M9 12h12m-5-5 5 5-5 5"></path>',
   unlock: '<rect class="icon-body" x="5" y="10" width="14" height="10" rx="1"></rect><path class="icon-shackle" d="M8 10V7a4 4 0 0 1 7-2"></path>',
   upload: '<path class="icon-arrow" d="M12 16V4M7 9l5-5 5 5"></path><path class="icon-tray" d="M5 14v5h14v-5"></path>',
   download: '<path class="icon-arrow" d="M12 4v12M7 11l5 5 5-5"></path><path class="icon-tray" d="M5 19h14"></path>',
@@ -53,6 +62,7 @@ const iconAliases = {
   "layout-one": "layoutOne",
   "layout-two": "layoutTwo",
   "layout-three": "layoutThree",
+  "layout-four": "layoutFour",
   "layout-focus": "layoutFocus",
   "layout-two-plus-one": "layoutTwoPlusOne",
   "layout-custom": "layoutCustom"
@@ -81,9 +91,26 @@ async function init() {
 
 function wireStaticActions() {
   renderLayoutPresets();
+  new ResizeObserver(() => layoutTiles()).observe(document.getElementById("wall-canvas"));
+  document.addEventListener("pointerdown", event => {
+    const toolbar = document.querySelector(".topbar");
+    if (event.target.closest(".toolbar-edge") && event.pointerType !== "mouse")
+      toolbar.classList.add("touch-open");
+    else if (!toolbar.contains(event.target)) toolbar.classList.remove("touch-open");
+  });
+  document.getElementById("layout-strip").addEventListener("wheel", event => {
+    if (event.deltaY && event.currentTarget.scrollWidth > event.currentTarget.clientWidth) {
+      event.currentTarget.scrollLeft += event.deltaY;
+      event.preventDefault();
+    }
+  }, { passive: false });
 
   document.querySelectorAll("button[data-mode]").forEach(button => {
-    button.addEventListener("click", () => setMode(button.dataset.mode));
+    button.addEventListener("click", () => {
+      if (button.dataset.mode === "edit" && state.session.editor)
+        state.inspectorTarget = null;
+      setMode(button.dataset.mode);
+    });
   });
 
   document.getElementById("web-settings")?.addEventListener("click", () => {
@@ -99,9 +126,16 @@ function wireStaticActions() {
 
   document.getElementById("add-video")?.addEventListener("click", addVideo);
   document.getElementById("refresh-wall")?.addEventListener("click", async () => {
-    discardEditorDrafts();
-    await loadWall();
-    showToast(t("messages.refreshed"));
+    try {
+      await loadSession();
+      await loadWall({ renderPage: false, refresh: false });
+      discardEditorDrafts();
+      render();
+      await refreshStatuses();
+      showToast(t("messages.refreshed"));
+    } catch (error) {
+      showToast(errorMessage(error, t("messages.loadFailed")));
+    }
   });
   document.getElementById("save-layout")?.addEventListener("click", saveLayoutPreset);
   document.getElementById("export-layouts")?.addEventListener("click", exportSavedLayouts);
@@ -171,8 +205,9 @@ function updateAccessGate() {
   const readOnly = !!state.auth.readOnly;
   if (readOnly && state.mode === "edit") state.mode = "wall";
   document.querySelectorAll('[data-mode="edit"]').forEach(button => { button.hidden = readOnly; });
-  for (const id of ["web-settings", "add-video"])
+  for (const id of ["web-settings", "add-video", "lock-editor"])
     document.getElementById(id)?.toggleAttribute("hidden", readOnly);
+  document.querySelector(".topbar").hidden = locked;
   document.getElementById("wall-body").hidden = locked;
   document.getElementById("access-gate").hidden = !locked;
   const logout = document.getElementById("logout-access");
@@ -185,7 +220,24 @@ function updateAccessGate() {
 function showAccessGate(message = "") {
   if (!state.auth.enabled) return;
   state.auth.authenticated = false;
+  state.sessionGeneration++;
+  clearInterval(state.statusTimer);
+  state.statusTimer = null;
+  state.cancelInteraction?.();
+  closeColorPicker();
   stopPlayers();
+  discardEditorDrafts();
+  state.wall = null;
+  state.mode = "wall";
+  state.inspectorTarget = null;
+  state.selectedTileId = null;
+  state.session = { editor: false, editorProtectionEnabled: false };
+  state.statusByTile.clear();
+  document.getElementById("access-login-form").reset();
+  for (const id of ["wall-name", "saved-layouts", "wall-canvas", "inspector"])
+    document.getElementById(id).replaceChildren();
+  document.getElementById("app").classList.remove("auto-hide");
+  document.querySelector(".topbar").classList.remove("touch-open");
   updateAccessGate();
   const errorElement = document.getElementById("access-login-error");
   if (errorElement) {
@@ -208,8 +260,9 @@ async function loginAccess(form) {
     });
     if (!response.ok) throw await createApiError(response);
     state.auth = await response.json();
-    updateAccessGate();
+    document.getElementById("access-login-form").reset();
     await loadSession();
+    updateAccessGate();
     await loadWall();
     if (!state.statusTimer) state.statusTimer = window.setInterval(refreshStatuses, 5000);
   } catch (error) {
@@ -228,10 +281,7 @@ async function logoutAccess() {
     const response = await fetch("/api/auth/session", { method: "DELETE" });
     if (!response.ok) throw await createApiError(response);
     state.auth = await response.json();
-    state.wall = null;
-    state.statusByTile.clear();
-    stopPlayers();
-    updateAccessGate();
+    showAccessGate();
     showToast(t("messages.signedOut"));
   } catch (error) {
     console.error(error);
@@ -261,14 +311,14 @@ function render({ preserveCanvas = false } = {}) {
 
   const app = document.getElementById("app");
   const wall = getWallRenderValues();
-  const theme = applyWallSurface(wall);
+  applyWallSurface(wall);
   app.dataset.mode = state.mode;
   updateWallHeader(wall);
 
-  const editorMode = state.mode === "edit" && state.session.editor;
-  document.getElementById("layout-strip").hidden = !editorMode;
+  document.getElementById("layout-strip").hidden = !state.session.editor || !!state.auth.readOnly;
+  document.getElementById("add-video").hidden = !state.session.editor || !!state.auth.readOnly;
   const lockButton = document.getElementById("lock-editor");
-  if (lockButton) lockButton.hidden = !(state.session.editorProtectionEnabled && state.session.editor);
+  if (lockButton) lockButton.hidden = !!state.auth.readOnly || !(state.session.editorProtectionEnabled && state.session.editor);
   renderSavedLayouts();
   document.querySelectorAll("button[data-mode]").forEach(button => {
     const active = button.dataset.mode === state.mode;
@@ -276,7 +326,9 @@ function render({ preserveCanvas = false } = {}) {
     button.setAttribute("aria-pressed", String(active));
   });
   document.querySelectorAll("[data-layout]").forEach(button => {
-    button.classList.toggle("is-active", button.dataset.layout === wall.layoutPreset);
+    const active = button.dataset.layout === wall.layoutPreset;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
   });
 
   if (!preserveCanvas || !patchCanvas(wall)) renderCanvas();
@@ -286,13 +338,13 @@ function render({ preserveCanvas = false } = {}) {
 
 function getWallRenderValues() {
   const wall = { ...state.wall, ...(state.wallDraft || {}) };
-  const columns = clamp(Number(wall.gridColumns) || state.wall.gridColumns, 1, 12);
-  const rows = clamp(Number(wall.gridRows) || state.wall.gridRows, 1, 12);
+  const columns = clamp(Math.trunc(Number(wall.gridColumns)) || state.wall.gridColumns, 1, 12);
+  const rows = clamp(Math.trunc(Number(wall.gridRows)) || state.wall.gridRows, 1, 12);
   const tileGap = Number(wall.tileGap);
   wall.gridColumns = columns;
   wall.gridRows = rows;
   wall.tileGap = Number.isFinite(tileGap) ? clamp(tileGap, 0, 64) : 5;
-  if (columns !== state.wall.gridColumns || rows !== state.wall.gridRows)
+  if (!isFreeformWall(wall) && (columns !== state.wall.gridColumns || rows !== state.wall.gridRows))
     wall.layoutPreset = "custom";
   return wall;
 }
@@ -318,15 +370,8 @@ function applyWallSurface(wall) {
 }
 
 function updateWallHeader(wall) {
-  const name = document.getElementById("wall-name");
-  const meta = document.getElementById("wall-meta");
-  if (name) name.textContent = wall.name;
-  if (meta) {
-    meta.textContent = t("wall.meta", {
-      count: state.wall.tiles.length,
-      layout: layoutLabel(wall.layoutPreset)
-    });
-  }
+  document.getElementById("wall-name").textContent = wall.name;
+  document.getElementById("app").classList.toggle("auto-hide", Boolean(wall.autoHideToolbar));
 }
 
 function renderSavedLayouts() {
@@ -350,21 +395,8 @@ function renderSavedLayouts() {
 function renderCanvas() {
   stopPlayers();
   const canvas = document.getElementById("wall-canvas");
-  const wall = getWallRenderValues();
-  const editorMode = state.mode === "edit" && state.session.editor;
-  applyCanvasLayout(canvas, wall, editorMode);
-  canvas.setAttribute("aria-label", wall.name);
-
-  const visibleTiles = getVisibleTiles(wall);
-  canvas.innerHTML = visibleTiles.map(tile => renderTile(tile, wall)).join("");
-  renderIcons(canvas);
-
-  canvas.querySelectorAll(".stream-tile").forEach(tileElement => {
-    const tileId = tileElement.dataset.tileId;
-    wireTileElement(tileElement, state.wall.tiles.find(item => item.id === tileId), editorMode);
-  });
-
-  updateTileSelection();
+  canvas.replaceChildren();
+  patchCanvas();
 }
 
 function patchCanvas(wall = getWallRenderValues()) {
@@ -373,6 +405,10 @@ function patchCanvas(wall = getWallRenderValues()) {
 
   const editorMode = state.mode === "edit" && state.session.editor;
   const visibleTiles = getVisibleTiles(wall);
+  if (!visibleTiles.some(tile => tile.id === state.selectedTileId) && !state.wallDraft) {
+    state.selectedTileId = visibleTiles[0]?.id || null;
+    if (!state.selectedTileId && state.inspectorTarget === "tile") state.inspectorTarget = null;
+  }
 
   applyCanvasLayout(canvas, wall, editorMode);
   canvas.setAttribute("aria-label", wall.name);
@@ -392,18 +428,27 @@ function patchCanvas(wall = getWallRenderValues()) {
     let tileElement = existingById.get(tile.id);
     if (!tileElement) {
       const template = document.createElement("template");
-      template.innerHTML = renderTile(tile, wall).trim();
+      template.innerHTML = renderTile(tile);
       tileElement = template.content.firstElementChild;
       if (!tileElement) return;
       renderIcons(tileElement);
-      wireTileElement(tileElement, state.wall.tiles.find(item => item.id === tile.id), editorMode);
+      wireTileElement(tileElement, tile);
     }
+    const current = state.players.get(tile.id);
+    if (current && sourceConfigKey(current.tile) !== sourceConfigKey(tile)) {
+      current.stop();
+      state.players.delete(tile.id);
+      state.testResults.delete(tile.id);
+      delete tileElement.dataset.sourceRatio;
+    }
+    if (!state.players.has(tile.id)) startTilePlayer(tileElement, tile);
     const anchor = canvas.children[index] || null;
     if (anchor !== tileElement)
       canvas.insertBefore(tileElement, anchor);
     updateTileElement(tileElement, tile, wall);
-    syncTileEditorChrome(tileElement, tile, editorMode);
+    syncTileEditorChrome(tileElement, editorMode);
   });
+  layoutTiles(wall);
   updateTileSelection();
   return true;
 }
@@ -412,44 +457,89 @@ function applyCanvasLayout(canvas, wall, editorMode) {
   const freeform = isFreeformWall(wall);
   canvas.classList.toggle("is-editing", editorMode);
   canvas.classList.toggle("is-freeform", freeform);
-  canvas.style.setProperty("--wall-columns", String(wall.gridColumns));
-  canvas.style.setProperty("--wall-gap", `${wall.tileGap}px`);
-  canvas.style.gridTemplateRows = freeform
-    ? ""
-    : `repeat(${wall.gridRows}, minmax(180px, 1fr))`;
+  canvas.style.gap = freeform ? "0px" : wall.tileGap + "px";
 }
 
-function wireTileElement(tileElement, tile, editorMode) {
+function layoutContext(wall) {
+  const canvas = document.getElementById("wall-canvas");
+  const bounds = { x: 0, y: 0, width: canvas.clientWidth, height: canvas.clientHeight };
+  const items = getVisibleTiles(wall).map((base, index) => {
+    const element = canvas.children[index];
+    const tile = getTileRenderValues(base, wall);
+    const ratio = aspectRatio(tile, Number(element?.dataset.sourceRatio));
+    return { base: wall.tiles[index], tile, element, ratio };
+  });
+  return { items, bounds };
+}
+
+function drawRect(element, rect) {
+  // Round shared edges consistently, avoiding subpixel overlaps between neighbors.
+  const pixel = value => Math.round(value + 1e-7);
+  const left = pixel(rect.x);
+  const top = pixel(rect.y);
+  Object.assign(element.style, {
+    left: left + "px", top: top + "px",
+    width: pixel(rect.x + rect.width) - left + "px",
+    height: pixel(rect.y + rect.height) - top + "px"
+  });
+}
+
+function layoutTiles(wall = state.wall && getWallRenderValues()) {
+  if (!wall || state.positioning) return;
+  const { items, bounds } = layoutContext(wall);
+  if (!bounds.width || !bounds.height) return;
+  const freeform = isFreeformWall(wall);
+  const gap = Math.min(wall.tileGap, bounds.width / wall.gridColumns, bounds.height / wall.gridRows);
+  const boxes = freeform ? arrange(items, bounds) : items.map(({ tile, ratio }) =>
+    fit(gridBox(bounds, wall.gridColumns, wall.gridRows, tile.column, tile.row,
+      tile.columnSpan, tile.rowSpan, gap), ratio, true));
+  items.forEach(({ element, ratio }, index) => {
+    if (!element) return;
+    if (ratio) element.style.setProperty("--ratio", ratio);
+    else element.style.removeProperty("--ratio");
+    drawRect(element, boxes[index]);
+  });
+  return boxes;
+}
+
+function wireTileElement(tileElement, tile) {
   if (!tile) return;
   const tileId = tileElement.dataset.tileId;
-  tileElement.addEventListener("click", () => {
+  tileElement.addEventListener("pointerdown", event => {
+    if (state.mode !== "edit" || !state.session.editor || document.fullscreenElement) return;
+    const action = event.target.closest("[data-action]")?.dataset.action;
+    beginTilePointer(event, tileElement, action || "move");
+  });
+  tileElement.addEventListener("click", event => {
+    if (state.positioning || state.savingPlacement || event.target.closest("button")) return;
     state.selectedTileId = tileId;
     state.inspectorTarget = "tile";
-    if (state.mode === "edit") renderInspector();
-    else updateTileSelection();
+    updateTileSelection();
+    if (state.mode === "edit" && !document.fullscreenElement) renderInspector();
   });
+  function toggleFullscreen() {
+    const action = document.fullscreenElement ? document.exitFullscreen() : tileElement.requestFullscreen?.();
+    action?.catch(error => console.debug("Fullscreen unavailable", error));
+  }
   tileElement.addEventListener("keydown", event => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      tileElement.click();
-    }
+    if (event.target !== tileElement || event.repeat || state.positioning || state.savingPlacement) return;
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    if (state.mode === "edit" && !document.fullscreenElement) tileElement.click();
+    else toggleFullscreen();
   });
-  tileElement.querySelector("[data-action=fullscreen]")?.addEventListener("click", event => {
-    event.stopPropagation();
-    tileElement.requestFullscreen?.();
+  tileElement.addEventListener("dblclick", event => {
+    if (state.positioning || state.savingPlacement || event.target.closest("button, .region-layer")) return;
+    toggleFullscreen();
   });
 
-  if (editorMode)
-    wireTileEditor(tileElement, tile);
-
-  startTilePlayer(tileElement, tile);
 }
 
-function getTileRenderValues(tile, wall = state.wall, includeDraft = true) {
-  const draft = includeDraft ? (state.tileDrafts.get(tile.id) || {}) : {};
+function getTileRenderValues(tile, wall = state.wall) {
+  const draft = state.tileDrafts.get(tile.id) || {};
   const view = { ...tile };
-  ["title", "protocol", "column", "row", "columnSpan", "rowSpan", "aspect",
-    "sizeUnit", "x", "y", "width", "height", "borderWidth", "borderColor", "showTitle",
+  ["title", "protocol", "region", "zoom", "column", "row", "columnSpan", "rowSpan", "aspect", "useWallAspect",
+    "sizeUnit", "x", "y", "width", "height", "borderWidth", "borderColor", "showTitle", "titleBar", "useWallTitle",
     "titleBackground", "titleBackgroundColor"]
     .forEach(name => {
       if (Object.prototype.hasOwnProperty.call(draft, name)) view[name] = draft[name];
@@ -469,33 +559,30 @@ function getTileRenderValues(tile, wall = state.wall, includeDraft = true) {
   view.height = geometryNumber(view.height, defaults.height);
   normalizeClientGeometry(view);
   view.borderWidth = clamp(Number(view.borderWidth) || 0, 0, 24);
-  view.showTitle = Boolean(view.showTitle);
+  if (view.useWallAspect || wall.resetAspectOverrides) view.aspect = wall.aspect;
+  if (view.useWallTitle || wall.resetTitleOverrides) {
+    view.showTitle = wall.titleDisplay !== "none";
+    view.titleBar = wall.titleDisplay === "bar";
+  }
   return view;
 }
 
-function applyTileStyle(tileElement, tile, wall = state.wall) {
-  if (isFreeformWall(wall)) {
-    const unit = tile.sizeUnit === "pixels" ? "px" : "%";
-    tileElement.style.position = "absolute";
-    tileElement.style.left = `${formatNumber(tile.x)}${unit}`;
-    tileElement.style.top = `${formatNumber(tile.y)}${unit}`;
-    tileElement.style.width = `${formatNumber(tile.width)}${unit}`;
-    tileElement.style.height = `${formatNumber(tile.height)}${unit}`;
-    tileElement.style.removeProperty("grid-column");
-    tileElement.style.removeProperty("grid-row");
-  } else {
-    tileElement.style.removeProperty("position");
-    tileElement.style.removeProperty("left");
-    tileElement.style.removeProperty("top");
-    tileElement.style.removeProperty("width");
-    tileElement.style.removeProperty("height");
-    tileElement.style.gridColumn = `${tile.column + 1} / span ${Math.max(1, tile.columnSpan)}`;
-    tileElement.style.gridRow = `${tile.row + 1} / span ${Math.max(1, tile.rowSpan)}`;
-  }
+function applyTileStyle(tileElement, tile) {
   tileElement.style.setProperty("--tile-border", safeColor(tile.borderColor, "#e7a346"));
   tileElement.style.setProperty("--tile-border-width", `${tile.borderWidth}px`);
-  tileElement.style.setProperty("--tile-title-background", tile.showTitle ? getTileTitleBackground(tile) : "transparent");
-  tileElement.style.setProperty("--tile-object-fit", tile.aspect === "cover" ? "cover" : tile.aspect === "stretch" ? "fill" : "contain");
+  const titleBackground = tile.showTitle ? getTileTitleBackground(tile) : "transparent";
+  tileElement.style.setProperty("--tile-title-background", titleBackground);
+  tileElement.style.setProperty("--tile-title-color", getColorLuminance(titleBackground) < 0.18 ? "#fff" : "#000");
+  const region = tile.region || { x: 0, y: 0, width: 1, height: 1 };
+  const zoom = clamp(Number(tile.zoom) || 1, 1, 10);
+  const width = region.width / zoom;
+  const height = region.height / zoom;
+  const x = region.x + (region.width - width) / 2;
+  const y = region.y + (region.height - height) / 2;
+  tileElement.style.setProperty("--tile-object-fit", !tile.region && tile.aspect === "cover" ? "cover" : "fill");
+  tileElement.style.setProperty("--crop", tile.region || zoom !== 1
+    ? `scale(${1 / width}, ${1 / height}) translate(${-x * 100}%, ${-y * 100}%)`
+    : "none");
 }
 
 function getTileTitleBackground(tile) {
@@ -507,33 +594,27 @@ function getTileTitleBackground(tile) {
 function updateTileElement(tileElement, baseTile, wall = state.wall) {
   if (!tileElement || !baseTile) return;
   const tile = getTileRenderValues(baseTile, wall);
-  const configured = hasConfiguredSource(baseTile);
-  applyTileStyle(tileElement, tile, wall);
+  applyTileStyle(tileElement, tile);
+  tileElement.setAttribute("aria-label", tile.title || t("labels.video"));
   tileElement.setAttribute("aria-selected", String(tile.id === state.selectedTileId));
 
   const titleElement = tileElement.querySelector(".tile-title");
   if (tile.showTitle) {
     const title = titleElement || document.createElement("div");
-    title.className = "tile-title";
-    title.innerHTML = `<span></span><small></small>`;
+    title.className = tile.titleBackground === "transparent" ? "tile-title is-transparent" : "tile-title";
+    title.classList.toggle("is-bar", tile.titleBar);
+    title.innerHTML = "<span></span>";
     title.querySelector("span").textContent = tile.title || t("labels.video");
-    title.querySelector("small").textContent = optionLabel(tile.protocol);
-    if (!titleElement) tileElement.insertBefore(title, tileElement.querySelector(".tile-status"));
+    if (!titleElement) tileElement.append(title);
   } else {
     titleElement?.remove();
   }
 
-  const mediaSlot = tileElement.querySelector(".media-slot");
-  if (!mediaSlot) return;
-  const empty = mediaSlot.querySelector(".tile-empty");
-  if (configured) {
-    empty?.remove();
-  } else if (!mediaSlot.querySelector("img, canvas") && !empty) {
-    mediaSlot.innerHTML = `<div class="tile-empty">${icon("video")}<span>${escapeHtml(t("status.configure"))}</span></div>`;
-  }
+  const player = state.players.get(tile.id);
+  setVisualTileStatus(tileElement, player?.reportedState, player?.localErrorDetail);
 }
 
-function syncTileEditorChrome(tileElement, tile, editorMode) {
+function syncTileEditorChrome(tileElement, editorMode) {
   const moveHandle = tileElement.querySelector("[data-action=move]");
   const resizeHandle = tileElement.querySelector("[data-action=resize]");
   if (!editorMode) {
@@ -549,83 +630,43 @@ function syncTileEditorChrome(tileElement, tile, editorMode) {
   const handlesWereAdded = !moveHandle || !resizeHandle;
   if (handlesWereAdded) {
     applyLabels(tileElement);
-    wireTileEditor(tileElement, tile);
   }
 }
 
 function hasConfiguredSource(tile) {
-  return Boolean(tile?.enabled && tile?.host && Number(tile?.port) > 0);
+  return Boolean(tile?.enabled && (state.auth.readOnly || (tile?.host && Number(tile?.port) > 0)));
 }
 
 function startTilePlayer(tileElement, tile) {
   if (!tileElement || !tile || !hasConfiguredSource(tile)) return;
   const tileId = tile.id;
-  const player = new StreamPlayer(tileElement.querySelector(".media-slot"), tile, status => {
-    if (tileElement.isConnected) setVisualTileStatus(tileElement, status.state, status.detail);
+  const player = new StreamPlayer({
+    tile, t, host: tileElement.querySelector(".media-slot"),
+    loadCapabilities: signal => api(`/api/streams/${encodeURIComponent(state.wallId)}/${encodeURIComponent(tileId)}/capabilities`,
+      { cache: "no-store", signal }),
+    onStatus: status => {
+      if (tileElement.isConnected) setVisualTileStatus(tileElement, status.state, status.detail);
+    },
+    onResolution: ratio => {
+      if (tileElement.dataset.sourceRatio === String(ratio)) return;
+      tileElement.dataset.sourceRatio = ratio;
+      layoutTiles();
+    }
   });
   state.players.set(tileId, player);
 }
 
-function restartTilePlayer(tileId) {
-  const previous = state.players.get(tileId);
-  if (previous) {
-    previous.stop();
-    state.players.delete(tileId);
-  }
-
-  const tile = state.wall?.tiles.find(item => item.id === tileId);
-  const tileElement = document.querySelector(`.stream-tile[data-tile-id="${escapeAttribute(tileId)}"]`);
-  if (!tile || !tileElement) return;
-  updateTileElement(tileElement, tile);
-  startTilePlayer(tileElement, tile);
-  updateTileElement(tileElement, tile);
-}
-
 function sourceConfigKey(tile) {
-  return JSON.stringify([tile?.enabled, tile?.protocol, tile?.host, tile?.port, tile?.path,
-    tile?.username, tile?.password, tile?.credentialReference, tile?.transport, tile?.codec,
+  return JSON.stringify([tile?.sourceRevision, tile?.enabled, tile?.protocol, tile?.host, tile?.port, tile?.path,
+    tile?.username, tile?.hasPassword, tile?.credentialReference, tile?.transport, tile?.codec,
     tile?.h264SpsPpsBase64, tile?.h265VpsSpsPpsBase64]);
 }
 
-function renderTile(baseTile, wall = state.wall) {
-  const tile = getTileRenderValues(baseTile, wall);
-  const selected = tile.id === state.selectedTileId;
-  const editorMode = state.mode === "edit" && state.session.editor;
-  const configured = hasConfiguredSource(baseTile);
-  const objectFit = tile.aspect === "cover" ? "cover" : tile.aspect === "stretch" ? "fill" : "contain";
-  const titleBackground = tile.showTitle ? getTileTitleBackground(tile) : "transparent";
-  const status = state.statusByTile.get(tile.id);
-  const stateName = status?.state?.toLowerCase() || (configured ? "idle" : "idle");
-  const statusText = configured ? statusLabel(status?.state || "Idle") : t("status.configure");
-  const detected = status?.detectedCodec && status.detectedCodec !== "Auto"
-    ? status.detectedCodec
-    : baseTile.codec === "auto" ? "" : optionLabel(baseTile.codec);
-  const position = tilePositionStyle(tile, wall);
-
-  return `<article class="stream-tile" tabindex="0" role="button" data-tile-id="${escapeAttribute(tile.id)}"
-      aria-selected="${selected}" style="${position} --tile-border:${safeColor(tile.borderColor, "#e7a346")}; --tile-border-width:${tile.borderWidth}px; --tile-title-background:${titleBackground}; --tile-object-fit:${objectFit}">
-    <div class="media-slot">
-      ${configured ? "" : `<div class="tile-empty">${icon("video")}<span>${escapeHtml(statusText)}</span></div>`}
-    </div>
-    ${tile.showTitle ? `<div class="tile-title"><span>${escapeHtml(tile.title || t("labels.video"))}</span><small>${escapeHtml(optionLabel(tile.protocol))}</small></div>` : ""}
-      ${editorMode ? `<button class="tile-edit-handle tile-drag-handle" type="button" data-action="move" data-label-key="actions.moveTile" data-tooltip-key="tooltips.moveTile"><span data-icon="move" aria-hidden="true"></span></button>
-      <button class="tile-edit-handle tile-resize-handle" type="button" data-action="resize" data-label-key="actions.resizeTile" data-tooltip-key="tooltips.resizeTile"><span data-icon="resize" aria-hidden="true"></span></button>` : ""}
-    <button class="tile-action" type="button" data-action="fullscreen" data-label-key="actions.fullScreen" data-tooltip-key="tooltips.fullScreen">
-      <span data-icon="fullscreen" aria-hidden="true"></span>
-    </button>
-    <div class="tile-status" data-state="${escapeAttribute(stateName)}">
-      <strong><span class="status-dot"></span><span data-status-text>${escapeHtml(statusText)}</span></strong>
-      <span data-detected-codec>${escapeHtml(detected)}</span>
-    </div>
+function renderTile(tile) {
+  return `<article class="stream-tile" tabindex="0" role="button" data-tile-id="${escapeAttribute(tile.id)}">
+    <div class="media-slot"></div>
+    <div class="tile-status"></div>
   </article>`;
-}
-
-function tilePositionStyle(tile, wall = state.wall) {
-  if (isFreeformWall(wall)) {
-    const unit = tile.sizeUnit === "pixels" ? "px" : "%";
-    return `position:absolute; left:${formatNumber(tile.x)}${unit}; top:${formatNumber(tile.y)}${unit}; width:${formatNumber(tile.width)}${unit}; height:${formatNumber(tile.height)}${unit};`;
-  }
-  return `grid-column: ${tile.column + 1} / span ${Math.max(1, tile.columnSpan)}; grid-row: ${tile.row + 1} / span ${Math.max(1, tile.rowSpan)};`;
 }
 
 function tilePlacement(tile, wall = state.wall) {
@@ -638,81 +679,15 @@ function tilePlacement(tile, wall = state.wall) {
   };
 }
 
-function tileGeometry(tile, wall = state.wall) {
-  const view = getTileRenderValues(tile, wall);
-  return {
-    sizeUnit: view.sizeUnit,
-    x: view.x,
-    y: view.y,
-    width: view.width,
-    height: view.height
-  };
-}
-
 function setTilePlacement(tile, placement) {
   Object.assign(tile, placement);
-  const draft = state.tileDrafts.get(tile.id);
-  if (draft) Object.assign(draft, placement);
-}
-
-function sameTilePlacement(first, second) {
-  return first.column === second.column && first.row === second.row &&
-    first.columnSpan === second.columnSpan && first.rowSpan === second.rowSpan;
 }
 
 function setTileGeometry(tile, geometry) {
   Object.assign(tile, geometry);
   normalizeClientGeometry(tile);
   const draft = state.tileDrafts.get(tile.id);
-  if (draft) {
-    draft.sizeUnit = tile.sizeUnit;
-    draft.x = tile.x;
-    draft.y = tile.y;
-    draft.width = tile.width;
-    draft.height = tile.height;
-  }
-}
-
-function sameTileGeometry(first, second) {
-  return first.sizeUnit === second.sizeUnit && first.x === second.x && first.y === second.y &&
-    first.width === second.width && first.height === second.height;
-}
-
-function tileGeometryRect(geometry, canvasRect) {
-  const unit = geometry.sizeUnit === "pixels" ? "pixels" : "percent";
-  const horizontal = value => unit === "pixels" ? value : value / 100 * Math.max(1, canvasRect.width);
-  const vertical = value => unit === "pixels" ? value : value / 100 * Math.max(1, canvasRect.height);
-  const left = horizontal(geometry.x);
-  const top = vertical(geometry.y);
-  return {
-    left,
-    top,
-    right: left + horizontal(geometry.width),
-    bottom: top + vertical(geometry.height)
-  };
-}
-
-function tileGeometriesOverlap(first, second, canvasRect) {
-  const firstRect = tileGeometryRect(first, canvasRect);
-  const secondRect = tileGeometryRect(second, canvasRect);
-  return firstRect.left < secondRect.right && firstRect.right > secondRect.left &&
-    firstRect.top < secondRect.bottom && firstRect.bottom > secondRect.top;
-}
-
-function geometryIntersectionArea(first, second, canvasRect) {
-  const firstRect = tileGeometryRect(first, canvasRect);
-  const secondRect = tileGeometryRect(second, canvasRect);
-  return Math.max(0, Math.min(firstRect.right, secondRect.right) - Math.max(firstRect.left, secondRect.left)) *
-    Math.max(0, Math.min(firstRect.bottom, secondRect.bottom) - Math.max(firstRect.top, secondRect.top));
-}
-
-function findTileGeometryCollision(tileId, candidate, wall, canvasRect) {
-  return getVisibleTiles(wall)
-    .filter(tile => tile.id !== tileId)
-    .map(tile => ({ tile, geometry: tileGeometry(tile, wall) }))
-    .filter(item => tileGeometriesOverlap(candidate, item.geometry, canvasRect))
-    .sort((first, second) => geometryIntersectionArea(candidate, second.geometry, canvasRect) -
-      geometryIntersectionArea(candidate, first.geometry, canvasRect))[0] || null;
+  if (draft) for (const name of geometryFields) delete draft[name];
 }
 
 function tilePlacementsOverlap(first, second) {
@@ -722,270 +697,179 @@ function tilePlacementsOverlap(first, second) {
     first.row + first.rowSpan > second.row;
 }
 
-function placementIntersectionArea(first, second) {
-  const width = Math.max(0, Math.min(first.column + first.columnSpan, second.column + second.columnSpan) -
-    Math.max(first.column, second.column));
-  const height = Math.max(0, Math.min(first.row + first.rowSpan, second.row + second.rowSpan) -
-    Math.max(first.row, second.row));
-  return width * height;
+function createSnapTray(count) {
+  const tray = document.createElement("div");
+  tray.className = "snap-tray";
+  const side = Math.ceil(Math.sqrt(count));
+  const layouts = snapLayouts.filter(([, rows]) => rows <= 2 || rows === side);
+  tray.innerHTML = layouts.map(([columns, rows]) =>
+    `<div class="snap-layout" style="grid-template-columns:repeat(${columns},1fr);grid-template-rows:repeat(${rows},1fr)">
+      ${Array.from({ length: columns * rows }, (_, i) =>
+        `<div class="snap-zone" data-columns="${columns}" data-rows="${rows}" data-zone="${i}"></div>`).join("")}
+    </div>`).join("");
+  document.getElementById("app").append(tray);
+  return tray;
 }
 
-function findTilePlacementCollision(tileId, candidate, wall) {
-  return getVisibleTiles(wall)
-    .filter(tile => tile.id !== tileId)
-    .map(tile => ({ tile, placement: tilePlacement(tile, wall) }))
-    .filter(item => tilePlacementsOverlap(candidate, item.placement))
-    .sort((first, second) => placementIntersectionArea(candidate, second.placement) -
-      placementIntersectionArea(candidate, first.placement))[0] || null;
+function snapTarget(tray, event) {
+  let target;
+  for (const zone of tray.querySelectorAll(".snap-zone")) {
+    const rect = zone.getBoundingClientRect();
+    const active = event.clientX >= rect.left && event.clientX < rect.right &&
+      event.clientY >= rect.top && event.clientY < rect.bottom;
+    zone.classList.toggle("is-active", active);
+    if (active) target = zone.dataset;
+  }
+  return target;
 }
 
-function previewTilePlacement(tile, placement, wall) {
-  setTilePlacement(tile, placement);
-  const tileElement = document.querySelector(`.stream-tile[data-tile-id="${escapeAttribute(tile.id)}"]`);
-  if (tileElement)
-    applyTileStyle(tileElement, getTileRenderValues(tile, wall), wall);
-  if (tile.id === state.selectedTileId)
-    syncPlacementFields(tile);
-}
-
-function previewTileGeometry(tile, geometry, wall) {
-  setTileGeometry(tile, geometry);
-  const tileElement = document.querySelector(`.stream-tile[data-tile-id="${escapeAttribute(tile.id)}"]`);
-  if (tileElement)
-    applyTileStyle(tileElement, getTileRenderValues(tile, wall), wall);
-  if (tile.id === state.selectedTileId)
-    syncPlacementFields(tile);
-}
-
-function wireTileEditor(tileElement, tile) {
-  if (!tile) return;
-  const handles = [
-    [tileElement.querySelector("[data-action=move]"), "move"],
-    [tileElement.querySelector("[data-action=resize]"), "resize"]
-  ];
-  handles.forEach(([handle, mode]) => {
-    if (!handle || handle.dataset.tileEditorWired === "true") return;
-    handle.dataset.tileEditorWired = "true";
-    handle.addEventListener("pointerdown", event => beginTilePointer(event, tileElement, tile, mode));
-    handle.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-    });
-  });
-}
-
-function beginTilePointer(event, tileElement, tile, mode) {
+function beginTilePointer(event, tileElement, mode) {
+  if (event.button !== 0 || state.positioning || state.savingPlacement) return;
   event.preventDefault();
   event.stopPropagation();
-  const canvas = document.getElementById("wall-canvas");
-  const canvasRect = canvas.getBoundingClientRect();
-  const styles = getComputedStyle(canvas);
-  const columnGap = parseFloat(styles.columnGap) || 0;
-  const rowGap = parseFloat(styles.rowGap) || 0;
   const wall = getWallRenderValues();
   const freeform = isFreeformWall(wall);
-  const draft = state.tileDrafts.get(tile.id);
-  const currentTile = getTileRenderValues(tile, wall);
-  const columns = Math.max(1, wall.gridColumns);
-  const rows = Math.max(1, wall.gridRows);
-  const columnStep = (canvasRect.width - columnGap * (columns - 1)) / columns + columnGap;
-  const rowStep = (canvasRect.height - rowGap * (rows - 1)) / rows + rowGap;
-  let start = freeform
-    ? {
-        sizeUnit: currentTile.sizeUnit,
-        x: currentTile.x,
-        y: currentTile.y,
-        width: currentTile.width,
-        height: currentTile.height
-      }
-    : {
-        column: currentTile.column,
-        row: currentTile.row,
-        columnSpan: currentTile.columnSpan,
-        rowSpan: currentTile.rowSpan
-      };
-  let dragOriginX = event.clientX;
-  let dragOriginY = event.clientY;
-  const originalPlacements = new Map([[tile.id, { ...start }]]);
-  const changedTileIds = new Set([tile.id]);
-  const pointerId = event.pointerId;
-  const handle = event.currentTarget;
-  const movementThreshold = event.pointerType === "touch" || event.pointerType === "pen" ? 8 : 3;
-  let hasMoved = false;
-  let swapLocked = false;
-  handle.setPointerCapture?.(pointerId);
+  const { items, bounds } = layoutContext(wall);
+  const index = items.findIndex(item => item.element === tileElement);
+  if (index < 0) return;
+  const { base, ratio } = items[index];
+  const moving = mode === "move";
+  const initial = freeform ? arrange(items, bounds) : items.map(item => tilePlacement(item.tile, wall));
+  const start = initial[index];
+  const obstacles = initial.filter((_, i) => i !== index);
+  const app = document.getElementById("app");
+  const controller = new AbortController();
+  const options = { signal: controller.signal };
+  const handle = event.target.closest("button") || tileElement;
+  handle.setPointerCapture(event.pointerId);
+  let preview;
+  let tray;
+  let snapped = false;
+  state.positioning = true;
+  state.cancelInteraction = () => finish(true);
 
-  const update = moveEvent => {
-    if (!hasMoved && Math.hypot(moveEvent.clientX - event.clientX, moveEvent.clientY - event.clientY) < movementThreshold)
-      return;
-    if (!hasMoved) {
-      hasMoved = true;
-      handle.classList.add("is-dragging");
-      tileElement.classList.add("is-dragging");
+  function update(e) {
+    if (e.pointerId !== event.pointerId) return;
+    const dx = e.clientX - event.clientX;
+    const dy = e.clientY - event.clientY;
+    if (!preview) {
+      if (Math.hypot(dx, dy) < (event.pointerType === "mouse" ? 3 : 8)) return;
+      app.classList.add("is-positioning");
+      // Pointer capture also sends a click after a drag or an Escape cancellation.
+      const suppressClick = click => click.stopImmediatePropagation();
+      tileElement.addEventListener("click", suppressClick, { once: true, capture: true });
+      document.addEventListener("pointerdown", () => {
+        tileElement.removeEventListener("click", suppressClick, true);
+      }, { once: true, capture: true });
+      if (freeform && moving) tray = createSnapTray(items.length);
     }
+    preview = initial.slice();
     if (freeform) {
-      if (mode === "move" && swapLocked)
-        return;
-      const unit = start.sizeUnit === "pixels" ? "pixels" : "percent";
-      const horizontalDelta = unit === "pixels"
-        ? moveEvent.clientX - dragOriginX
-        : (moveEvent.clientX - dragOriginX) / Math.max(1, canvasRect.width) * 100;
-      const verticalDelta = unit === "pixels"
-        ? moveEvent.clientY - dragOriginY
-        : (moveEvent.clientY - dragOriginY) / Math.max(1, canvasRect.height) * 100;
-      if (mode === "move") {
-        const candidate = {
-          sizeUnit: start.sizeUnit,
-          x: start.x + horizontalDelta,
-          y: start.y + verticalDelta,
-          width: start.width,
-          height: start.height
-        };
-        normalizeClientGeometry(candidate);
-        const currentGeometry = tileGeometry(tile, wall);
-        const collision = sameTileGeometry(candidate, currentGeometry)
-          ? null
-          : findTileGeometryCollision(tile.id, candidate, wall, canvasRect);
-        if (collision) {
-          if (!originalPlacements.has(collision.tile.id))
-            originalPlacements.set(collision.tile.id, tileGeometry(collision.tile, wall));
-          const movingGeometry = { ...currentGeometry };
-          previewTileGeometry(tile, collision.geometry, wall);
-          previewTileGeometry(collision.tile, movingGeometry, wall);
-          changedTileIds.add(collision.tile.id);
-          swapLocked = true;
-          start = { ...tileGeometry(tile, wall) };
-          dragOriginX = moveEvent.clientX;
-          dragOriginY = moveEvent.clientY;
+      const zone = tray && snapTarget(tray, e);
+      snapped = Boolean(zone);
+      tileElement.classList.toggle("snapped", snapped);
+      if (zone) {
+        preview = snap(items, bounds, index, +zone.columns, +zone.rows, +zone.zone);
+      } else if (moving) {
+        const proposed = { ...start, x: start.x + dx, y: start.y + dy };
+        // Swap deliberately when centered over a neighbor, not on first contact.
+        const other = initial.findIndex((r, i) => i !== index &&
+          Math.abs(proposed.x + proposed.width / 2 - r.x - r.width / 2) < r.width / 4 &&
+          Math.abs(proposed.y + proposed.height / 2 - r.y - r.height / 2) < r.height / 4);
+        if (other >= 0) {
+          preview[index] = fit(initial[other], ratio, true);
+          preview[other] = fit(start, items[other].ratio, true);
         } else {
-          previewTileGeometry(tile, candidate, wall);
+          preview[index] = nearest(proposed, bounds, obstacles) || start;
         }
       } else {
-        tile.width = start.width + horizontalDelta;
-        tile.height = start.height + verticalDelta;
+        let width = start.width + dx;
+        let height = start.height + dy;
+        if (ratio) {
+          if (Math.abs(dx) >= Math.abs(dy)) height = width / ratio;
+          else width = height * ratio;
+        }
+        preview[index] = resize(start, width, height, ratio, bounds, obstacles);
       }
-      normalizeClientGeometry(tile);
-      if (draft) {
-        draft.sizeUnit = tile.sizeUnit;
-        draft.x = tile.x;
-        draft.y = tile.y;
-        draft.width = tile.width;
-        draft.height = tile.height;
-      }
-      applyTileStyle(tileElement, getTileRenderValues(tile, wall), wall);
-      syncPlacementFields(tile);
+      items.forEach(({ element }, i) => drawRect(element, preview[i]));
       return;
     }
-    const deltaColumn = Math.round((moveEvent.clientX - dragOriginX) / columnStep);
-    const deltaRow = Math.round((moveEvent.clientY - dragOriginY) / rowStep);
-    if (mode === "move") {
-      const candidate = {
-        column: clamp(start.column + deltaColumn, 0, columns - start.columnSpan),
-        row: clamp(start.row + deltaRow, 0, rows - start.rowSpan),
-        columnSpan: start.columnSpan,
-        rowSpan: start.rowSpan
-      };
-      const currentPlacement = tilePlacement(tile, wall);
-      const collision = sameTilePlacement(candidate, currentPlacement)
-        ? null
-        : findTilePlacementCollision(tile.id, candidate, wall);
-      if (collision) {
-        if (!originalPlacements.has(collision.tile.id))
-          originalPlacements.set(collision.tile.id, tilePlacement(collision.tile, wall));
-        const movingPlacement = { ...currentPlacement };
-        previewTilePlacement(tile, collision.placement, wall);
-        previewTilePlacement(collision.tile, movingPlacement, wall);
-        changedTileIds.add(collision.tile.id);
-        start = { ...tilePlacement(tile, wall) };
-        dragOriginX = moveEvent.clientX;
-        dragOriginY = moveEvent.clientY;
-      } else {
-        previewTilePlacement(tile, candidate, wall);
-      }
-    } else {
-      tile.columnSpan = clamp(start.columnSpan + deltaColumn, 1, columns - start.column);
-      tile.rowSpan = clamp(start.rowSpan + deltaRow, 1, rows - start.row);
-    }
-    if (draft) {
-      draft.column = tile.column;
-      draft.row = tile.row;
-      draft.columnSpan = tile.columnSpan;
-      draft.rowSpan = tile.rowSpan;
-    }
-    applyTileStyle(tileElement, getTileRenderValues(tile, wall), wall);
-    syncPlacementFields(tile);
-  };
 
-  const finish = async cancelled => {
-    document.removeEventListener("pointermove", update);
-    document.removeEventListener("pointerup", onPointerUp);
-    document.removeEventListener("pointercancel", onPointerCancel);
-    handle.classList.remove("is-dragging");
-    tileElement.classList.remove("is-dragging");
-    if (!hasMoved) return;
-    if (cancelled) {
-      const restoredWall = getWallRenderValues();
-      originalPlacements.forEach((placement, tileId) => {
-        const originalTile = state.wall.tiles.find(item => item.id === tileId);
-        if (!originalTile) return;
-        if (freeform) previewTileGeometry(originalTile, placement, restoredWall);
-        else previewTilePlacement(originalTile, placement, restoredWall);
-      });
-      syncPlacementFields(tile);
+    const { gridColumns: cols, gridRows: rows, tileGap: gap } = wall;
+    const col = Math.round(dx * cols / (bounds.width + gap));
+    const row = Math.round(dy * rows / (bounds.height + gap));
+    const proposed = moving ? { ...start,
+      column: clamp(start.column + col, 0, cols - start.columnSpan),
+      row: clamp(start.row + row, 0, rows - start.rowSpan)
+    } : { ...start,
+      columnSpan: clamp(start.columnSpan + col, 1, cols - start.column),
+      rowSpan: clamp(start.rowSpan + row, 1, rows - start.row)
+    };
+    const other = initial.findIndex((r, i) => i !== index && tilePlacementsOverlap(proposed, r));
+    if (other < 0) preview[index] = proposed;
+    else if (moving) {
+      preview[index] = initial[other];
+      preview[other] = start;
+    }
+    preview.forEach((p, i) => drawRect(items[i].element, fit(gridBox(bounds, cols, rows,
+      p.column, p.row, p.columnSpan, p.rowSpan, gap), items[i].ratio, true)));
+  }
+
+  async function finish(cancelled) {
+    controller.abort();
+    state.positioning = false;
+    state.cancelInteraction = null;
+    app.classList.remove("is-positioning");
+    tileElement.classList.remove("snapped");
+    tray?.remove();
+    if (!preview || cancelled) {
+      if (cancelled) layoutTiles();
       return;
     }
+    const values = preview.map((r, i) => freeform ? toGeometry(r, items[i].tile.sizeUnit, bounds) : r);
+    // A crowded wall may have been repaired on display. Commit repaired neighbors
+    // together with the drag, so an old overlapping rectangle can't undo the move.
+    const changed = items.map(({ tile, ratio }, i) => {
+      if (i === index || snapped || preview[i] !== initial[i]) return true;
+      if (!freeform) return Object.keys(initial[i]).some(key => items[i].base[key] !== initial[i][key]);
+      if (state.tileDrafts.get(tile.id)?.sizeUnit) return false;
+      const requested = fit(fromGeometry(tile, bounds), ratio);
+      return Object.keys(requested).some(key => Math.abs(requested[key] - initial[i][key]) > 0.01);
+    });
+    const additional = values.flatMap((value, i) => i !== index && changed[i]
+      ? [{ tileId: items[i].tile.id, ...value }] : []);
+    const path = freeform ? "geometry" : "placement";
+    const body = { ...values[index], [freeform ? "additionalGeometries" : "additionalPlacements"]: additional };
+    state.savingPlacement = true;
     try {
-      if (freeform) {
-        const wallForSave = getWallRenderValues();
-        const additionalGeometries = [...changedTileIds]
-          .filter(tileId => tileId !== tile.id)
-          .map(tileId => {
-            const changedTile = state.wall.tiles.find(item => item.id === tileId);
-            return changedTile ? { tileId, ...tileGeometry(changedTile, wallForSave) } : null;
-          })
-          .filter(Boolean);
-        await api(`/api/walls/${encodeURIComponent(state.wallId)}/tiles/${encodeURIComponent(tile.id)}/geometry`, {
-          method: "PUT",
-          body: JSON.stringify({
-            ...tileGeometry(tile, wallForSave),
-            additionalGeometries
-          })
-        });
-        return;
-      }
-      const wallForSave = getWallRenderValues();
-      const additionalPlacements = [...changedTileIds]
-        .filter(tileId => tileId !== tile.id)
-        .map(tileId => {
-          const changedTile = state.wall.tiles.find(item => item.id === tileId);
-          return changedTile ? { tileId, ...tilePlacement(changedTile, wallForSave) } : null;
-        })
-        .filter(Boolean);
-      await api(`/api/walls/${encodeURIComponent(state.wallId)}/tiles/${encodeURIComponent(tile.id)}/placement`, {
-        method: "PUT",
-        body: JSON.stringify({
-          ...tilePlacement(tile, wallForSave),
-          additionalPlacements
-        })
+      await api(`/api/walls/${encodeURIComponent(state.wallId)}/tiles/${encodeURIComponent(base.id)}/${path}`, {
+        method: "PUT", body: JSON.stringify(body)
+      });
+      values.forEach((value, i) => {
+        if (!changed[i]) return;
+        const target = items[i].base;
+        if (freeform) setTileGeometry(target, value);
+        else setTilePlacement(target, value);
+        if (target.id === state.selectedTileId) syncPlacementFields(target);
       });
     } catch (error) {
-      const restoredWall = getWallRenderValues();
-      originalPlacements.forEach((placement, tileId) => {
-        const originalTile = state.wall.tiles.find(item => item.id === tileId);
-        if (!originalTile) return;
-        if (freeform) previewTileGeometry(originalTile, placement, restoredWall);
-        else previewTilePlacement(originalTile, placement, restoredWall);
-      });
-      syncPlacementFields(tile);
       console.error(error);
       showToast(t("messages.saveFailed"));
+    } finally {
+      state.savingPlacement = false;
+      layoutTiles();
     }
-  };
-  const onPointerUp = () => finish(false);
-  const onPointerCancel = () => finish(true);
-  document.addEventListener("pointermove", update);
-  document.addEventListener("pointerup", onPointerUp, { once: true });
-  document.addEventListener("pointercancel", onPointerCancel, { once: true });
+  }
+  document.addEventListener("pointermove", update, options);
+  document.addEventListener("pointerup", e => {
+    if (e.pointerId === event.pointerId) finish(false);
+  }, options);
+  handle.addEventListener("lostpointercapture", () => finish(true), options);
+  window.addEventListener("blur", () => finish(true), options);
+  window.addEventListener("resize", () => finish(true), options);
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") finish(true);
+  }, options);
 }
 
 function syncPlacementFields(tile) {
@@ -1001,6 +885,8 @@ function syncPlacementFields(tile) {
     const input = document.getElementById(id);
     if (input) input.value = value;
   });
+  const form = document.getElementById("tile-form");
+  if (form) rememberGeometry(form);
 }
 
 function clamp(value, minimum, maximum) {
@@ -1055,7 +941,7 @@ function normalizeClientGeometry(tile) {
 function renderInspector() {
   closeColorPicker();
   const inspector = document.getElementById("inspector");
-  const shouldShow = state.mode === "edit";
+  const shouldShow = state.mode === "edit" && Boolean(state.inspectorTarget);
   inspector.hidden = !shouldShow;
   if (!shouldShow) {
     inspector.innerHTML = "";
@@ -1065,6 +951,12 @@ function renderInspector() {
   if (state.session.editorProtectionEnabled && !state.session.editor)
     state.inspectorTarget = "access";
 
+  const selected = document.querySelector('.stream-tile[aria-selected="true"]');
+  const rect = selected?.getBoundingClientRect();
+  inspector.classList.toggle("on-left", state.inspectorTarget === "tile" && rect &&
+    rect.left + rect.width / 2 > window.innerWidth / 2);
+  const scrollTop = state.inspectorTarget === "wall" && inspector.querySelector("#wall-settings-form")
+    ? inspector.scrollTop : 0;
   if (state.inspectorTarget === "access")
     inspector.innerHTML = renderAccessInspector();
   else if (state.inspectorTarget === "wall")
@@ -1074,7 +966,20 @@ function renderInspector() {
 
   applyLabels(inspector);
   wireInspector(inspector);
+  updateGridHint(getWallRenderValues());
+  inspector.scrollTop = scrollTop;
 }
+
+function updateGridHint(wall) {
+  const hint = document.getElementById("grid-capacity");
+  if (!hint) return;
+  const visible = getVisibleTiles(wall).length;
+  hint.hidden = visible === wall.tiles.length;
+  if (!hint.hidden) hint.textContent = t("messages.gridCapacity", { visible, total: wall.tiles.length });
+}
+
+const aspectOptions = [["respectSource", "options.respectSource"], ["fourByThree", "options.fourByThree"], ["sixteenByNine", "options.sixteenByNine"], ["cover", "options.cover"], ["stretch", "options.stretch"]];
+const titleOptions = [["none", "options.noTitle"], ["bar", "options.titleBar"], ["small", "options.smallTitle"]];
 
 function renderWallInspector() {
   const values = { ...state.wall, ...(state.wallDraft || {}) };
@@ -1088,6 +993,32 @@ function renderWallInspector() {
       </button>
     </div>
     <section class="inspector-section">
+      <p class="section-label" data-i18n="labels.page"></p>
+      <div class="wall-fields">
+        <div class="field"><label for="wall-name-input" data-i18n="labels.wallName"></label><input id="wall-name-input" name="name" value="${escapeAttribute(values.name)}"></div>
+        <div class="field"><label for="wall-language" data-i18n="labels.language"></label><select id="wall-language" name="locale"><option value="en">English</option></select></div>
+        <div class="field check-row"><label for="wall-auto-hide" data-i18n="labels.autoHideToolbar"></label><input id="wall-auto-hide" name="autoHideToolbar" type="checkbox" ${values.autoHideToolbar ? "checked" : ""}></div>
+      </div>
+    </section>
+    <section class="inspector-section">
+      <p class="section-label" data-i18n="labels.videoDefaults"></p>
+      <div class="wall-fields">
+        <div class="field"><label for="wall-title-display" data-i18n="labels.titleDisplay"></label><select id="wall-title-display" name="titleDisplay">${selectOptions(titleOptions, values.titleDisplay)}</select></div>
+        ${values.tiles.some(tile => !tile.useWallTitle) ? `<div class="field override-reset"><input id="wall-reset-titles" name="resetTitleOverrides" type="checkbox" ${values.resetTitleOverrides ? "checked" : ""}><label for="wall-reset-titles" data-i18n="labels.resetTitleOverrides"></label></div>` : ""}
+        <div class="field"><label for="wall-aspect" data-i18n="labels.aspect"></label><select id="wall-aspect" name="aspect">${selectOptions(aspectOptions, values.aspect)}</select></div>
+        ${values.tiles.some(tile => !tile.useWallAspect) ? `<div class="field override-reset"><input id="wall-reset-aspects" name="resetAspectOverrides" type="checkbox" ${values.resetAspectOverrides ? "checked" : ""}><label for="wall-reset-aspects" data-i18n="labels.resetAspectOverrides"></label></div>` : ""}
+      </div>
+    </section>
+    <section class="inspector-section">
+      <p class="section-label" data-i18n="labels.grid"></p>
+      <div class="field-grid wall-grid">
+        <div class="field"><label for="wall-grid-columns" data-i18n="labels.gridColumns"></label><input id="wall-grid-columns" name="gridColumns" type="number" min="1" max="12" value="${escapeAttribute(values.gridColumns)}"${layoutOnlyDisabled}></div>
+        <div class="field"><label for="wall-grid-rows" data-i18n="labels.gridRows"></label><input id="wall-grid-rows" name="gridRows" type="number" min="1" max="12" value="${escapeAttribute(values.gridRows)}"${layoutOnlyDisabled}></div>
+        <div class="field"><label for="wall-video-spacing" data-i18n="labels.videoSpacing"></label><input id="wall-video-spacing" name="tileGap" type="number" min="0" max="64" value="${escapeAttribute(values.tileGap ?? 5)}"${layoutOnlyDisabled}></div>
+        <p class="field-hint full" id="grid-capacity" hidden></p>
+      </div>
+    </section>
+    <section class="inspector-section">
       <p class="section-label" data-i18n="labels.quickTheme"></p>
       <div class="theme-presets" role="group" data-i18n-aria-label="labels.quickTheme">
         ${themePresetOrder.map(key => {
@@ -1099,15 +1030,7 @@ function renderWallInspector() {
           </button>`;
         }).join("")}
       </div>
-    </section>
-    <section class="inspector-section">
-      <p class="section-label" data-i18n="labels.page"></p>
-      <div class="field-grid">
-        <div class="field full"><label for="wall-name-input" data-i18n="labels.title"></label><input id="wall-name-input" name="name" value="${escapeAttribute(values.name)}"></div>
-        <div class="field"><label for="wall-language" data-i18n="labels.language"></label><select id="wall-language" name="locale"><option value="en">English</option></select></div>
-        <div class="field"><label for="wall-grid-columns" data-i18n="labels.gridColumns"></label><input id="wall-grid-columns" name="gridColumns" type="number" min="1" max="12" value="${escapeAttribute(values.gridColumns)}"${layoutOnlyDisabled}></div>
-        <div class="field"><label for="wall-grid-rows" data-i18n="labels.gridRows"></label><input id="wall-grid-rows" name="gridRows" type="number" min="1" max="12" value="${escapeAttribute(values.gridRows)}"${layoutOnlyDisabled}></div>
-        <div class="field"><label for="wall-video-spacing" data-i18n="labels.videoSpacing"></label><input id="wall-video-spacing" name="tileGap" type="number" min="0" max="64" value="${escapeAttribute(values.tileGap ?? 5)}"${layoutOnlyDisabled}></div>
+      <div class="field-grid wall-colors">
         <div class="field"><label for="wall-background" data-i18n="labels.background"></label>${colorControlMarkup("wall-background", "backgroundColor", values.backgroundColor, "labels.background", "#0d1114")}</div>
         <div class="field"><label for="wall-foreground" data-i18n="labels.foreground"></label>${colorControlMarkup("wall-foreground", "foregroundColor", values.foregroundColor, "labels.foreground", "#edf3f4")}</div>
         <div class="field"><label for="wall-panel" data-i18n="labels.panel"></label>${colorControlMarkup("wall-panel", "panelColor", values.panelColor, "labels.panel", "#151a1f")}</div>
@@ -1158,7 +1081,7 @@ function renderAccessInspector() {
     </section>
     <div class="form-actions">
       <button class="icon-button" type="button" data-action="close" data-label-key="actions.close" data-tooltip-key="tooltips.close"><span data-icon="close" aria-hidden="true"></span></button>
-      <button class="icon-button primary" type="submit" data-label-key="actions.unlock" data-tooltip-key="tooltips.unlock"><span data-icon="${unlocked ? "check" : "unlock"}" aria-hidden="true"></span></button>
+      <button class="icon-button primary" type="submit" data-label-key="actions.${unlocked ? "save" : "unlock"}" data-tooltip-key="tooltips.${unlocked ? "save" : "unlock"}"><span data-icon="${unlocked ? "check" : "unlock"}" aria-hidden="true"></span></button>
     </div>
   </form>`;
 }
@@ -1173,11 +1096,16 @@ function renderTileInspector() {
   const value = name => Object.prototype.hasOwnProperty.call(draft, name) ? draft[name] : tile[name];
   const wall = getWallRenderValues();
   const freeform = isFreeformWall(wall);
-  const tileView = getTileRenderValues(tile, wall, freeform);
+  const tileView = getTileRenderValues(tile, wall);
+  if (freeform && !draft.sizeUnit) {
+    const { items, bounds } = layoutContext(wall);
+    const index = items.findIndex(item => item.tile.id === tile.id);
+    if (index >= 0)
+      Object.assign(tileView, toGeometry(arrange(items, bounds)[index], tileView.sizeUnit, bounds));
+  }
   const geometryDisabled = freeform ? "" : " disabled";
   const geometryHint = freeform ? "messages.freeformGeometryHint" : "messages.layoutGeometryHint";
   const geometryUnit = tileView.sizeUnit === "pixels" ? "pixels" : "percent";
-  const geometryStep = geometryUnit === "pixels" ? "1" : "0.1";
   const geometryMaximum = geometryUnit === "pixels" ? "10000" : "100";
   const title = String(value("title") ?? "");
   const tileIndex = state.wall.tiles.indexOf(tile) + 1;
@@ -1185,12 +1113,13 @@ function renderTileInspector() {
   const testClass = testResult?.running ? "is-running" : testResult ? (testResult.success ? "is-success" : "is-error") : "";
   return `<form id="tile-form">
     <div class="inspector-head">
-      <div><h2>${escapeHtml(title || t("labels.video"))}</h2><p>${escapeHtml(t("labels.stream"))} ${tileIndex} | ${escapeHtml(statusLabel(state.statusByTile.get(tile.id)?.state || "Idle"))}</p></div>
+      <div><h2 title="${escapeAttribute(title)}">${escapeHtml(title || t("labels.video"))}</h2><p>${escapeHtml(t("labels.stream"))} ${tileIndex} | <span id="inspector-status">${escapeHtml(statusLabel(tile, state.players.get(tile.id)?.reportedState || state.statusByTile.get(tile.id)?.state))}</span></p></div>
       <button class="icon-button" type="button" data-action="delete" data-label-key="actions.delete" data-tooltip-key="tooltips.delete"><span data-icon="trash" aria-hidden="true"></span></button>
     </div>
     <section class="inspector-section">
       <p class="section-label" data-i18n="labels.source"></p>
       <div class="field-grid">
+        <div class="field full check-row"><label for="tile-enabled" data-i18n="labels.enableSource"></label><input id="tile-enabled" name="enabled" type="checkbox" ${(draft.enabled ?? (tile.enabled || !tile.host)) ? "checked" : ""}></div>
         <div class="field"><label for="tile-protocol" data-i18n="labels.protocol"></label><select id="tile-protocol" name="protocol">${selectOptions([["rtsp", "options.rtsp"], ["rtp", "options.rtp"], ["udp", "options.udp"]], value("protocol"))}</select></div>
         <div class="field"><label for="tile-port" data-i18n="labels.port"></label><input id="tile-port" name="port" type="number" min="1" max="65535" value="${escapeAttribute(value("port"))}"></div>
         <div class="field full"><label for="tile-host" data-i18n="labels.host"></label><input id="tile-host" name="host" value="${escapeAttribute(value("host"))}"></div>
@@ -1201,7 +1130,7 @@ function renderTileInspector() {
         <div class="field"><label for="tile-codec" data-i18n="labels.codec"></label><select id="tile-codec" name="codec">${selectOptions([["auto", "options.auto"], ["h264", "options.h264"], ["h265", "options.h265"], ["mjpeg", "options.mjpeg"]], value("codec"))}</select></div>
       </div>
       <div class="source-actions">
-        <button id="tile-test" class="icon-button" type="button" data-action="test" data-label-key="actions.testSource" data-tooltip-key="tooltips.testSource"><span data-icon="link" aria-hidden="true"></span></button>
+        <button id="tile-test" ${testResult?.running ? "disabled" : ""} class="icon-button" type="button" data-action="test" data-label-key="actions.testSource" data-tooltip-key="tooltips.testSource"><span data-icon="link" aria-hidden="true"></span></button>
         <span id="tile-test-result" class="test-result ${testClass}" role="status" aria-live="polite">${escapeHtml(testResult ? sourceTestMessage(testResult) : t("messages.testNotRun"))}</span>
       </div>
     </section>
@@ -1211,11 +1140,16 @@ function renderTileInspector() {
         <div class="field full"><label for="tile-title" data-i18n="labels.title"></label><input id="tile-title" name="title" value="${escapeAttribute(value("title"))}"></div>
         <div class="field full"><label for="tile-size-unit" data-i18n="labels.sizeUnit"></label><select id="tile-size-unit" name="sizeUnit"${geometryDisabled}>${selectOptions([["pixels", "options.pixels"], ["percent", "options.percent"]], geometryUnit)}</select></div>
         <p class="field-hint full" data-i18n="${geometryHint}"></p>
-        <div class="field"><label for="tile-x" data-i18n="labels.positionX"></label><input id="tile-x" name="x" type="number" min="0" max="${geometryUnit === "pixels" ? "10000" : "99"}" step="${geometryStep}" value="${escapeAttribute(formatNumber(tileView.x))}"${geometryDisabled}></div>
-        <div class="field"><label for="tile-y" data-i18n="labels.positionY"></label><input id="tile-y" name="y" type="number" min="0" max="${geometryUnit === "pixels" ? "10000" : "99"}" step="${geometryStep}" value="${escapeAttribute(formatNumber(tileView.y))}"${geometryDisabled}></div>
-        <div class="field"><label for="tile-width" data-i18n="labels.width"></label><input id="tile-width" name="width" type="number" min="1" max="${geometryMaximum}" step="${geometryStep}" value="${escapeAttribute(formatNumber(tileView.width))}"${geometryDisabled}></div>
-        <div class="field"><label for="tile-height" data-i18n="labels.height"></label><input id="tile-height" name="height" type="number" min="1" max="${geometryMaximum}" step="${geometryStep}" value="${escapeAttribute(formatNumber(tileView.height))}"${geometryDisabled}></div>
-        <div class="field full"><label for="tile-aspect" data-i18n="labels.aspect"></label><select id="tile-aspect" name="aspect">${selectOptions([["respectSource", "options.respectSource"], ["contain", "options.contain"], ["cover", "options.cover"], ["stretch", "options.stretch"]], value("aspect"))}</select></div>
+        <div class="field"><label for="tile-x" data-i18n="labels.positionX"></label><input id="tile-x" name="x" type="number" min="0" max="${geometryUnit === "pixels" ? "10000" : "99"}" step="any" value="${escapeAttribute(formatNumber(tileView.x))}"${geometryDisabled}></div>
+        <div class="field"><label for="tile-y" data-i18n="labels.positionY"></label><input id="tile-y" name="y" type="number" min="0" max="${geometryUnit === "pixels" ? "10000" : "99"}" step="any" value="${escapeAttribute(formatNumber(tileView.y))}"${geometryDisabled}></div>
+        <div class="field"><label for="tile-width" data-i18n="labels.width"></label><input id="tile-width" name="width" type="number" min="1" max="${geometryMaximum}" step="any" value="${escapeAttribute(formatNumber(tileView.width))}"${geometryDisabled}></div>
+        <div class="field"><label for="tile-height" data-i18n="labels.height"></label><input id="tile-height" name="height" type="number" min="1" max="${geometryMaximum}" step="any" value="${escapeAttribute(formatNumber(tileView.height))}"${geometryDisabled}></div>
+        <div class="field full"><label for="tile-aspect" data-i18n="labels.aspect"></label><select id="tile-aspect" name="aspect">${selectOptions([["wall", "options.useWallSetting"], ...aspectOptions], value("useWallAspect") ? "wall" : value("aspect") === "contain" ? "respectSource" : value("aspect"))}</select></div>
+        <div class="field full"><label for="tile-zoom" data-i18n="labels.zoom"></label><input id="tile-zoom" name="zoom" type="number" min="1" max="10" step="any" value="${escapeAttribute(value("zoom") ?? 1)}"></div>
+        <div class="full field"><div class="region-tools">
+          <button type="button" class="text-button" data-action="region" data-i18n="labels.selectRegion"></button>
+          <button type="button" class="text-button" data-action="reset-zoom" data-i18n="labels.resetZoom"></button>
+        </div></div>
       </div>
     </section>
     <section class="inspector-section">
@@ -1223,7 +1157,7 @@ function renderTileInspector() {
       <div class="field-grid">
         <div class="field"><label for="tile-border-width" data-i18n="labels.borderSize"></label><input id="tile-border-width" name="borderWidth" type="number" min="0" max="24" value="${escapeAttribute(value("borderWidth"))}"></div>
         <div class="field"><label for="tile-border-color" data-i18n="labels.borderColor"></label>${colorControlMarkup("tile-border-color", "borderColor", value("borderColor"), "labels.borderColor", "#e7a346")}</div>
-        <div class="field full check-row"><label for="tile-show-title" data-i18n="labels.showTitle"></label><input id="tile-show-title" name="showTitle" type="checkbox" ${value("showTitle") ? "checked" : ""}></div>
+        <div class="field full"><label for="tile-title-display" data-i18n="labels.titleDisplay"></label><select id="tile-title-display" name="titleDisplay">${selectOptions([["wall", "options.useWallSetting"], ...titleOptions], value("useWallTitle") ? "wall" : !value("showTitle") ? "none" : value("titleBar") ? "bar" : "small")}</select></div>
         <div class="field full"><label for="tile-title-background" data-i18n="labels.titleBackground"></label><select id="tile-title-background" name="titleBackground">${selectOptions([["borderColor", "options.borderColor"], ["customColor", "options.customColor"], ["transparent", "options.transparent"]], value("titleBackground"))}</select></div>
         <div class="field full"><label for="tile-title-background-color" data-i18n="labels.titleBackgroundColor"></label>${colorControlMarkup("tile-title-background-color", "titleBackgroundColor", value("titleBackgroundColor") || value("borderColor"), "labels.titleBackgroundColor", value("borderColor") || "#e7a346")}</div>
       </div>
@@ -1235,20 +1169,49 @@ function renderTileInspector() {
   </form>`;
 }
 
+const geometryFields = ["sizeUnit", "x", "y", "width", "height"];
+const sourceFields = ["enabled", "protocol", "host", "port", "path", "username", "password", "transport", "codec"];
+const initialGeometry = new WeakMap();
+
+function rememberGeometry(form) {
+  initialGeometry.set(form, Object.fromEntries(geometryFields.map(name => [name, readFormValue(form, name)])));
+}
+
 function captureEditorDraft(form) {
   if (form.id === "tile-form") {
     const tileId = state.selectedTileId;
-    if (!tileId) return;
+    const tile = state.wall.tiles.find(item => item.id === tileId);
+    if (!tile) return;
 
     syncColorControlValues(form);
+    const previous = state.tileDrafts.get(tileId);
     const draft = {};
-    ["title", "protocol", "host", "port", "path", "username", "password", "transport", "codec",
-      "sizeUnit", "x", "y", "width", "height", "aspect", "borderWidth", "borderColor", "showTitle",
-      "titleBackground", "titleBackgroundColor"].forEach(name => {
-      const field = form.elements.namedItem(name);
-      if (!field) return;
-      draft[name] = field.type === "checkbox" ? field.checked : field.value;
-    });
+    if (previous && "region" in previous) draft.region = previous.region;
+    const title = titleSettings(form);
+    if (title.useWallTitle !== tile.useWallTitle ||
+        (!title.useWallTitle && (title.showTitle !== tile.showTitle || title.titleBar !== tile.titleBar)))
+      Object.assign(draft, title);
+    const aspect = aspectSettings(form, getWallRenderValues());
+    if (aspect.useWallAspect !== tile.useWallAspect || (!aspect.useWallAspect &&
+        aspect.aspect !== (tile.aspect === "contain" ? "respectSource" : tile.aspect)))
+      Object.assign(draft, aspect);
+    for (const name of ["title", "zoom", "borderWidth", "borderColor", "titleBackground", "titleBackgroundColor"]) {
+      const value = readFormValue(form, name);
+      if (String(tile[name]) !== String(value)) draft[name] = value;
+    }
+    // Displayed coordinates can be rounded, fitted or moved to avoid a neighbor.
+    // Merely opening the inspector must not commit those viewport adjustments.
+    const initial = initialGeometry.get(form);
+    if (!form.elements.sizeUnit.disabled && (previous?.sizeUnit ||
+        geometryFields.some(name => readFormValue(form, name) !== initial[name]))) {
+      for (const name of geometryFields) draft[name] = readFormValue(form, name);
+    }
+    const source = Object.fromEntries(sourceFields.map(name => [name, readFormValue(form, name)]));
+    const saved = { ...tile, enabled: tile.enabled || !tile.host, password: "" };
+    if (sourceFields.some(name => String(source[name]) !== String(saved[name]))) {
+      Object.assign(draft, source);
+      draft.sourceRevision = previous?.sourceRevision ?? tile.sourceRevision;
+    }
     state.tileDrafts.set(tileId, draft);
     applyTileDraftPreview(tileId);
     return;
@@ -1257,12 +1220,14 @@ function captureEditorDraft(form) {
   if (form.id === "wall-settings-form") {
     syncColorControlValues(form);
     const draft = {};
-    ["name", "locale", "gridColumns", "gridRows", "tileGap", "backgroundColor", "foregroundColor", "panelColor", "accentColor"]
+    ["name", "locale", "autoHideToolbar", "titleDisplay", "resetTitleOverrides", "aspect", "resetAspectOverrides", "gridColumns", "gridRows", "tileGap", "backgroundColor", "foregroundColor", "panelColor", "accentColor"]
       .forEach(name => {
         const field = form.elements.namedItem(name);
-        if (field) draft[name] = field.value;
+        if (!field) return;
+        const value = readFormValue(form, name);
+        if (String(value) !== String(state.wall[name] ?? false)) draft[name] = value;
       });
-    state.wallDraft = draft;
+    state.wallDraft = Object.keys(draft).length ? draft : null;
     applyWallDraftPreview();
   }
 }
@@ -1273,6 +1238,7 @@ function applyTileDraftPreview(tileId) {
   const tileElement = document.querySelector(`.stream-tile[data-tile-id="${escapeAttribute(tileId)}"]`);
   if (!tile || !tileElement) return;
   updateTileElement(tileElement, tile, getWallRenderValues());
+  layoutTiles();
   updateTileSelection();
 }
 
@@ -1282,10 +1248,12 @@ function applyWallDraftPreview() {
   applyWallSurface(wall);
   updateWallHeader(wall);
   patchCanvas(wall);
+  updateGridHint(wall);
 }
 
 function discardEditorDrafts() {
   state.tileDrafts.clear();
+  state.testResults.clear();
   state.wallDraft = null;
 }
 
@@ -1318,7 +1286,20 @@ function wireInspector(inspector) {
     button.addEventListener("click", () => applyThemePreset(button.dataset.themePreset));
   });
   const tileForm = inspector.querySelector("#tile-form");
+  if (tileForm) rememberGeometry(tileForm);
+  tileForm?.querySelector("[data-action=region]").addEventListener("click", () => selectRegion(tileForm));
+  tileForm?.querySelector("[data-action=reset-zoom]").addEventListener("click", () => setRegion(tileForm, null));
+  tileForm?.addEventListener("input", event => adjustGeometry(tileForm, event.target));
   ["input", "change"].forEach(eventName => tileForm?.addEventListener(eventName, event => {
+    if (sourceFields.includes(event.target.name)) {
+      state.testResults.delete(state.selectedTileId);
+      updateTestResult();
+    }
+    if (event.type === "change") {
+      if (event.target.name === "sizeUnit") adjustGeometry(tileForm, event.target);
+      if (["x", "y", "width", "height", "aspect"].includes(event.target.name))
+        constrainGeometry(tileForm);
+    }
     captureEditorDraft(event.currentTarget);
   }));
   tileForm?.elements.namedItem("sizeUnit")?.addEventListener("change", event => {
@@ -1377,11 +1358,156 @@ function wireInspector(inspector) {
   });
 }
 
+function adjustGeometry(form, input) {
+  const wall = getWallRenderValues();
+  if (!isFreeformWall(wall) || !["sizeUnit", "aspect", "width", "height"].includes(input.name)) return;
+  const { items, bounds } = layoutContext(wall);
+  const index = items.findIndex(item => item.tile.id === state.selectedTileId);
+  if (index < 0) return;
+  const { tile, element } = items[index];
+  const unit = form.elements.sizeUnit.value;
+  const ratio = aspectRatio(aspectSettings(form, wall), Number(element.dataset.sourceRatio));
+  const rect = arrange(items, bounds)[index];
+  let result;
+  if (input.name === "sizeUnit") {
+    if (unit === tile.sizeUnit) return;
+    result = rect;
+  } else if (input.name === "aspect") {
+    result = fit(rect, ratio);
+  } else {
+    if (!ratio || !input.valueAsNumber) return;
+    const horizontal = input.name === "width";
+    const pixels = input.valueAsNumber * (unit === "pixels" ? 1 : bounds[input.name] / 100);
+    result = { ...rect, width: horizontal ? pixels : pixels * ratio, height: horizontal ? pixels / ratio : pixels };
+  }
+  const geometry = toGeometry(result, unit, bounds);
+  for (const name of ["x", "y", "width", "height"]) {
+    if (input.name === name || (input.name !== "sizeUnit" && (name === "x" || name === "y"))) continue;
+    form.elements[name].value = formatNumber(geometry[name]);
+  }
+}
+
+function constrainGeometry(form) {
+  const wall = getWallRenderValues();
+  if (!isFreeformWall(wall)) return;
+  const { items, bounds } = layoutContext(wall);
+  const index = items.findIndex(item => item.tile.id === state.selectedTileId);
+  if (index < 0) return;
+  const { tile, base, ratio } = items[index];
+  // Keep the other cameras in place while editing coordinates numerically.
+  const original = items.slice();
+  original[index] = { tile: base, ratio: aspectRatio(base, Number(items[index].element.dataset.sourceRatio)) };
+  const occupied = arrange(original, bounds);
+  const [start] = occupied.splice(index, 1);
+  const wanted = fit(fromGeometry(tile, bounds), ratio);
+  const safe = nearest(wanted, bounds, occupied) ||
+    resize(start, wanted.width, wanted.height, ratio, bounds, occupied);
+  const geometry = toGeometry(safe, tile.sizeUnit, bounds);
+  for (const key of ["x", "y", "width", "height"])
+    form.elements[key].value = formatNumber(geometry[key]);
+}
+
+function setRegion(form, region) {
+  form.elements.zoom.value = "1";
+  captureEditorDraft(form);
+  state.tileDrafts.get(state.selectedTileId).region = region;
+  applyTileDraftPreview(state.selectedTileId);
+}
+
+function selectRegion(form) {
+  const tile = document.querySelector('.stream-tile[aria-selected="true"]');
+  if (!tile?.querySelector(".has-video")) {
+    showToast(t("status.noVideo"));
+    return;
+  }
+  const controller = new AbortController();
+  const options = { signal: controller.signal };
+  const app = document.getElementById("app");
+  const layer = document.createElement("div");
+  layer.className = "region-layer";
+  const box = document.createElement("div");
+  box.className = "region-box";
+  box.hidden = true;
+  layer.append(box);
+  tile.append(layer);
+  const hint = document.createElement("div");
+  hint.className = "region-hint";
+  hint.innerHTML = `<span>${escapeHtml(t("labels.drawRegion"))}</span>
+    <button type="button" class="text-button">${escapeHtml(t("labels.cancelRegion"))}</button>`;
+  app.append(hint);
+  app.classList.add("is-positioning");
+  tile.classList.add("selecting-region");
+  state.positioning = true;
+  state.cancelInteraction = () => finish();
+  const bounds = layer.getBoundingClientRect();
+  if (bounds.right + hint.offsetWidth + 16 <= window.innerWidth) {
+    hint.style.left = "auto";
+    hint.style.right = "8px";
+    hint.style.transform = "none";
+  } else if (bounds.left >= hint.offsetWidth + 16) {
+    hint.style.left = "8px";
+    hint.style.transform = "none";
+  } else if (bounds.top < 80) {
+    hint.style.top = "auto";
+    hint.style.bottom = "8px";
+  }
+  let start;
+  function finish(region) {
+    controller.abort();
+    layer.remove();
+    hint.remove();
+    app.classList.remove("is-positioning");
+    tile.classList.remove("selecting-region");
+    state.positioning = false;
+    state.cancelInteraction = null;
+    if (region) setRegion(form, region);
+    layoutTiles();
+  }
+  const point = e => ({ x: clamp(e.clientX - bounds.left, 0, bounds.width),
+    y: clamp(e.clientY - bounds.top, 0, bounds.height) });
+  function selection(e) {
+    const end = point(e);
+    return { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
+      width: Math.abs(start.x - end.x), height: Math.abs(start.y - end.y) };
+  }
+  layer.addEventListener("pointerdown", e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    e.preventDefault();
+    layer.setPointerCapture(e.pointerId);
+    start = point(e);
+  });
+  layer.addEventListener("pointermove", e => {
+    if (!start || !layer.hasPointerCapture(e.pointerId)) return;
+    box.hidden = false;
+    drawRect(box, selection(e));
+  });
+  layer.addEventListener("pointerup", e => {
+    if (!start || !layer.hasPointerCapture(e.pointerId)) return;
+    const rect = selection(e);
+    if (rect.width < 3 || rect.height < 3) {
+      start = null;
+      box.hidden = true;
+      return;
+    }
+    finish({ x: rect.x / bounds.width, y: rect.y / bounds.height,
+      width: rect.width / bounds.width, height: rect.height / bounds.height });
+  });
+  layer.addEventListener("pointercancel", () => finish());
+  hint.querySelector("button").addEventListener("click", () => finish());
+  window.addEventListener("resize", () => finish(), options);
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") finish();
+  }, options);
+  document.addEventListener("pointerdown", e => {
+    if (!layer.contains(e.target) && !hint.contains(e.target)) finish();
+  }, { ...options, capture: true });
+}
+
 function updateGeometryInputConstraints(form, unit) {
   const pixels = unit === "pixels";
   const coordinateMaximum = pixels ? "10000" : "99";
   const sizeMaximum = pixels ? "10000" : "100";
-  const step = pixels ? "1" : "0.1";
+  const step = "any";
   ["x", "y"].forEach(name => {
     const input = form?.elements?.namedItem(name);
     if (!input) return;
@@ -1713,63 +1839,53 @@ function readFormNumber(form, name, fallback) {
   return Number.isFinite(value) ? value : fallback;
 }
 
+function aspectSettings(form, wall) {
+  const mode = form.elements.aspect.value;
+  return { useWallAspect: mode === "wall", aspect: mode === "wall" ? wall.aspect : mode };
+}
+
+function titleSettings(form) {
+  const mode = form.elements.namedItem("titleDisplay").value;
+  return { useWallTitle: mode === "wall", showTitle: mode !== "none", titleBar: mode === "bar" };
+}
+
 async function saveTile(form) {
   const tile = state.wall.tiles.find(item => item.id === state.selectedTileId);
   if (!tile) return;
 
-  syncColorControlValues(form);
+  const draft = state.tileDrafts.get(tile.id);
   const wall = getWallRenderValues();
-  const freeform = isFreeformWall(wall);
-  const tileView = getTileRenderValues(tile, wall, freeform);
-  const host = String(readFormValue(form, "host", tile.host) || "").trim();
-  const borderColor = normalizeColorHex(readFormValue(form, "borderColor", tile.borderColor),
-    safeColor(tile.borderColor, "#e7a346"));
-  const payload = {
-    ...tile,
-    enabled: Boolean(host),
-    title: String(readFormValue(form, "title", tile.title) || ""),
-    protocol: String(readFormValue(form, "protocol", tile.protocol) || "rtsp"),
-    host,
-    port: readFormNumber(form, "port", tile.port || 554),
-    path: String(readFormValue(form, "path", tile.path) || ""),
-    username: String(readFormValue(form, "username", tile.username) || ""),
-    transport: String(readFormValue(form, "transport", tile.transport) || "auto"),
-    codec: String(readFormValue(form, "codec", tile.codec) || "auto"),
-    column: readFormNumber(form, "column", tile.column || 0),
-    row: readFormNumber(form, "row", tile.row || 0),
-    columnSpan: readFormNumber(form, "columnSpan", tile.columnSpan || 1),
-    rowSpan: readFormNumber(form, "rowSpan", tile.rowSpan || 1),
-    sizeUnit: freeform ? String(readFormValue(form, "sizeUnit", tileView.sizeUnit) || tileView.sizeUnit) : tileView.sizeUnit,
-    x: freeform ? readFormNumber(form, "x", tileView.x) : tileView.x,
-    y: freeform ? readFormNumber(form, "y", tileView.y) : tileView.y,
-    width: freeform ? readFormNumber(form, "width", tileView.width) : tileView.width,
-    height: freeform ? readFormNumber(form, "height", tileView.height) : tileView.height,
-    aspect: String(readFormValue(form, "aspect", tile.aspect) || "respectSource"),
-    borderWidth: readFormNumber(form, "borderWidth", tile.borderWidth || 0),
-    borderColor,
-    showTitle: Boolean(readFormValue(form, "showTitle", tile.showTitle)),
-    titleBackground: String(readFormValue(form, "titleBackground", tile.titleBackground) || "borderColor"),
-    titleBackgroundColor: normalizeColorHex(
-      readFormValue(form, "titleBackgroundColor", tile.titleBackgroundColor),
-      borderColor)
-  };
-  const password = String(readFormValue(form, "password", "") || "");
-  if (password) payload.password = password;
+  const changes = {};
+  for (const name of ["title", "useWallTitle", "showTitle", "titleBar", "useWallAspect", "aspect",
+    "borderColor", "titleBackground", "titleBackgroundColor"]) {
+    if (name in draft) changes[name] = draft[name];
+  }
+  for (const name of ["zoom", "borderWidth"]) {
+    if (name in draft) changes[name] = readFormNumber(form, name, tile[name]);
+  }
+  if ("region" in draft) {
+    if (draft.region) changes.region = draft.region;
+    else changes.resetRegion = true;
+  }
+  if (draft.sourceRevision) {
+    changes.source = getTileSource(tile);
+    changes.source.enabled &&= draft.enabled;
+  }
+  if (isFreeformWall(wall) && draft.sizeUnit) {
+    const { items, bounds } = layoutContext(wall);
+    const index = items.findIndex(item => item.tile.id === tile.id);
+    if (index >= 0) changes.geometry = toGeometry(arrange(items, bounds)[index], draft.sizeUnit, bounds);
+  }
 
-  const previousSourceKey = sourceConfigKey(tile);
-  const nextSourceKey = sourceConfigKey(payload);
   try {
-    await api(`/api/walls/${encodeURIComponent(state.wallId)}/tiles/${encodeURIComponent(tile.id)}`, {
-      method: "PUT",
-      body: JSON.stringify(payload)
-    });
-    state.tileDrafts.delete(tile.id);
+    if (Object.keys(changes).length) {
+      await api(`/api/walls/${encodeURIComponent(state.wallId)}/tiles/${encodeURIComponent(tile.id)}`, {
+        method: "PATCH", body: JSON.stringify(changes)
+      });
+    }
+    if (state.tileDrafts.get(tile.id) === draft) state.tileDrafts.delete(tile.id);
     await loadWall({ renderPage: false, refresh: false });
-    state.mode = "edit";
-    state.inspectorTarget = "tile";
     render({ preserveCanvas: true });
-    if (previousSourceKey !== nextSourceKey)
-      restartTilePlayer(tile.id);
     await refreshStatuses();
     showToast(t("messages.saved"));
   } catch (error) {
@@ -1785,51 +1901,72 @@ async function applyThemePreset(presetKey) {
 
   const buttons = [...form.querySelectorAll("[data-theme-preset]")];
   buttons.forEach(button => { button.disabled = true; });
-  ["backgroundColor", "foregroundColor", "panelColor", "accentColor"].forEach(name => {
+  const colors = {};
+  for (const name of ["backgroundColor", "foregroundColor", "panelColor", "accentColor"]) {
     const input = form.elements.namedItem(name);
     if (input) input.value = preset[name];
-  });
+    colors[name] = preset[name];
+  }
   captureEditorDraft(form);
 
   try {
-    await saveWallSettings(form, "messages.themeApplied");
+    await savePresentation(colors);
+    render({ preserveCanvas: true });
+    showToast(t("messages.themeApplied"));
+  } catch (error) {
+    showToast(errorMessage(error, t("messages.saveFailed")));
   } finally {
     buttons.forEach(button => { button.disabled = false; });
   }
 }
 
-async function saveWallSettings(form, successMessage = "messages.saved") {
+function layoutRequest(wall) {
+  const placements = isFreeformWall(wall) ? [] : getVisibleTiles(wall).map(tile => ({
+    tileId: tile.id, column: tile.column, row: tile.row, columnSpan: tile.columnSpan, rowSpan: tile.rowSpan
+  }));
+  return { layoutPreset: wall.layoutPreset, gridColumns: wall.gridColumns, gridRows: wall.gridRows, placements };
+}
+
+async function savePresentation(changes) {
+  state.wall = await api(`/api/walls/${encodeURIComponent(state.wallId)}/presentation`, {
+    method: "PATCH", body: JSON.stringify(changes)
+  });
+}
+
+async function saveWallSettings(form) {
   if (!state.wall) return;
-  syncColorControlValues(form);
-  const nextWall = {
-    ...state.wall,
-    tiles: state.wall.tiles.map(tile => ({ ...tile }))
-  };
-  nextWall.name = String(readFormValue(form, "name", nextWall.name) || t("app.name"));
-  nextWall.locale = String(readFormValue(form, "locale", nextWall.locale) || "en");
-  const nextColumns = clamp(readFormNumber(form, "gridColumns", nextWall.gridColumns), 1, 12);
-  const nextRows = clamp(readFormNumber(form, "gridRows", nextWall.gridRows), 1, 12);
-  if (nextColumns !== nextWall.gridColumns || nextRows !== nextWall.gridRows) {
-    nextWall.layoutPreset = "custom";
-    nextWall.tiles.forEach(tile => normalizeClientPlacement(tile, nextColumns, nextRows));
+  captureEditorDraft(form);
+  const next = getWallRenderValues();
+  const changes = {};
+  for (const name of ["name", "locale", "autoHideToolbar", "titleDisplay", "aspect", "tileGap", "backgroundColor",
+    "foregroundColor", "panelColor", "accentColor"]) {
+    if (next[name] !== state.wall[name]) changes[name] = next[name];
   }
-  nextWall.gridColumns = nextColumns;
-  nextWall.gridRows = nextRows;
-  nextWall.tileGap = clamp(readFormNumber(form, "tileGap", nextWall.tileGap ?? 5), 0, 64);
-  nextWall.backgroundColor = normalizeColorHex(readFormValue(form, "backgroundColor", nextWall.backgroundColor), "#0d1114");
-  nextWall.foregroundColor = normalizeColorHex(readFormValue(form, "foregroundColor", nextWall.foregroundColor), "#edf3f4");
-  nextWall.panelColor = normalizeColorHex(readFormValue(form, "panelColor", nextWall.panelColor), "#151a1f");
-  nextWall.accentColor = normalizeColorHex(readFormValue(form, "accentColor", nextWall.accentColor), "#e7a346");
+  if (next.resetAspectOverrides) changes.resetAspectOverrides = true;
+  if (next.resetTitleOverrides) changes.resetTitleOverrides = true;
+  if (!isFreeformWall(next) &&
+      (next.gridColumns !== state.wall.gridColumns || next.gridRows !== state.wall.gridRows))
+    changes.layout = layoutRequest(next);
   try {
-    state.wall = await api(`/api/walls/${encodeURIComponent(state.wallId)}`, {
-      method: "PUT",
-      body: JSON.stringify(nextWall)
-    });
+    await savePresentation(changes);
+    if (changes.resetAspectOverrides) {
+      for (const draft of state.tileDrafts.values()) {
+        delete draft.useWallAspect;
+        delete draft.aspect;
+      }
+    }
+    if (changes.resetTitleOverrides) {
+      for (const draft of state.tileDrafts.values()) {
+        delete draft.useWallTitle;
+        delete draft.showTitle;
+        delete draft.titleBar;
+      }
+    }
     state.wallDraft = null;
-    await loadLocale(state.wall.locale || "en");
+    if (state.wall.locale !== state.locale) await loadLocale(state.wall.locale || "en");
     render({ preserveCanvas: true });
     await refreshStatuses();
-    showToast(t(successMessage));
+    showToast(t("messages.saved"));
   } catch (error) {
     console.error(error);
     showToast(errorMessage(error, t("messages.saveFailed")));
@@ -1891,6 +2028,7 @@ async function lockEditor() {
   try {
     await api(`/api/walls/${encodeURIComponent(state.wallId)}/session/editor`, { method: "DELETE" });
     await loadSession();
+    discardEditorDrafts();
     state.mode = "wall";
     state.inspectorTarget = "access";
     render({ preserveCanvas: true });
@@ -1901,48 +2039,39 @@ async function lockEditor() {
   }
 }
 
-async function testSelectedTile(event) {
-  const tileId = state.selectedTileId;
-  const tile = state.wall?.tiles.find(item => item.id === tileId);
-  if (!tile) return;
-  const button = event.currentTarget;
-  button.disabled = true;
-  state.testResults.set(tileId, { running: true, message: t("messages.testRunning") });
-  const resultElement = document.getElementById("tile-test-result");
-  if (resultElement) {
-    resultElement.className = "test-result is-running";
-    resultElement.textContent = t("messages.testRunning");
-  }
-
-  const showResult = result => {
-    const currentResultElement = document.getElementById("tile-test-result");
-    if (currentResultElement) {
-      currentResultElement.className = `test-result ${result.success ? "is-success" : "is-error"}`;
-      currentResultElement.textContent = sourceTestMessage(result);
-    }
-  };
-
-  try {
-    const result = await api(`/api/walls/${encodeURIComponent(state.wallId)}/tiles/${encodeURIComponent(tileId)}/test`, {
-      method: "POST",
-      body: JSON.stringify({ tile: getTileTestPayload(tile) })
-    });
-    state.testResults.set(tileId, { ...result, running: false });
-    showResult(result);
-    if (result.success)
-      showToast(t("messages.testPassed"));
-  } catch (error) {
-    console.error(error);
-    const result = { success: false, message: t("messages.testFailed") };
-    state.testResults.set(tileId, result);
-    showResult(result);
-    showToast(errorMessage(error, t("messages.testFailed")));
-  } finally {
-    document.getElementById("tile-test")?.removeAttribute("disabled");
-  }
+function updateTestResult() {
+  const output = document.getElementById("tile-test-result");
+  if (!output) return;
+  const result = state.testResults.get(state.selectedTileId);
+  document.getElementById("tile-test").disabled = Boolean(result?.running);
+  output.className = "test-result";
+  if (result) output.classList.add(result.running ? "is-running" : result.success ? "is-success" : "is-error");
+  output.textContent = result ? sourceTestMessage(result) : t("messages.testNotRun");
 }
 
-function getTileTestPayload(tile) {
+async function testSelectedTile() {
+  const tileId = state.selectedTileId;
+  const tile = state.wall?.tiles.find(item => item.id === tileId);
+  if (!tile || state.testResults.get(tileId)?.running) return;
+  const pending = { running: true, message: t("messages.testRunning") };
+  state.testResults.set(tileId, pending);
+  updateTestResult();
+
+  let result;
+  try {
+    result = await api(`/api/walls/${encodeURIComponent(state.wallId)}/tiles/${encodeURIComponent(tileId)}/test`, {
+      method: "POST", body: JSON.stringify({ tile: getTileSource(tile) })
+    });
+  } catch (error) {
+    result = { success: false, message: errorMessage(error, t("messages.testFailed")) };
+  }
+  // The inspector may have changed camera, source fields or session while awaiting a frame.
+  if (state.testResults.get(tileId) !== pending) return;
+  state.testResults.set(tileId, result);
+  if (state.selectedTileId === tileId) updateTestResult();
+}
+
+function getTileSource(tile) {
   const draft = state.tileDrafts.get(tile.id) || {};
   const value = name => Object.prototype.hasOwnProperty.call(draft, name) ? draft[name] : tile[name];
   const host = String(value("host") || "").trim();
@@ -1950,8 +2079,8 @@ function getTileTestPayload(tile) {
   const parsedPort = rawPort === "" || rawPort == null ? tile.port : Number(rawPort);
   const password = String(value("password") || "");
   const payload = {
-    ...tile,
-    enabled: Boolean(host),
+    sourceRevision: value("sourceRevision"),
+    enabled: Boolean(host) || (value("protocol") === "rtsp" && /^(rtsp|http):\/\//i.test(String(value("path")).trim())),
     protocol: String(value("protocol") || "rtsp"),
     host,
     port: Number.isFinite(parsedPort) ? parsedPort : tile.port,
@@ -1966,11 +2095,13 @@ function getTileTestPayload(tile) {
 
 async function addVideo() {
   const index = state.wall?.tiles.length || 0;
-  const defaultX = (index % 2) * 50;
-  const defaultY = (Math.floor(index / 2) % 2) * 50;
+  const wall = state.wall;
+  const column = index % wall.gridColumns;
+  const row = Math.floor(index / wall.gridColumns) % wall.gridRows;
   const tile = {
     title: `${t("labels.video")} ${index + 1}`,
     enabled: false,
+    useWallTitle: true,
     showTitle: true,
     protocol: "rtsp",
     host: "",
@@ -1979,15 +2110,15 @@ async function addVideo() {
     username: "",
     transport: "auto",
     codec: "auto",
-    column: index % 2,
-    row: Math.floor(index / 2) % 2,
+    column, row,
     columnSpan: 1,
     rowSpan: 1,
     sizeUnit: "percent",
-    x: defaultX,
-    y: defaultY,
-    width: 50,
-    height: 50,
+    x: 100 * column / wall.gridColumns,
+    y: 100 * row / wall.gridRows,
+    width: 100 / wall.gridColumns,
+    height: 100 / wall.gridRows,
+    useWallAspect: true,
     aspect: "respectSource",
     borderWidth: 2,
     borderColor: ["#e7a346", "#5dbe91", "#7997e3", "#dc8068"][index % 4],
@@ -1995,6 +2126,12 @@ async function addVideo() {
     titleBackground: "borderColor"
   };
 
+  if (isFreeformWall(wall)) {
+    const { items, bounds } = layoutContext(wall);
+    const newItem = { tile: { sizeUnit: "percent", x: 0, y: 0, width: 50, height: 50 }, ratio: 0 };
+    const boxes = arrange([...items, newItem], bounds);
+    Object.assign(tile, toGeometry(boxes.at(-1), "percent", bounds));
+  }
   try {
     const added = await api(`/api/walls/${encodeURIComponent(state.wallId)}/tiles`, {
       method: "POST",
@@ -2003,8 +2140,12 @@ async function addVideo() {
     state.selectedTileId = added.id;
     state.inspectorTarget = "tile";
     await loadWall({ renderPage: false, refresh: false });
+    if (!getVisibleTiles(state.wall).some(tile => tile.id === added.id)) {
+      await savePresentation({ layout: layoutRequest(customLayout(state.wall)) });
+      syncLayoutDrafts();
+    }
     state.mode = "edit";
-    render();
+    render({ preserveCanvas: true });
     await refreshStatuses();
     showToast(t("messages.added"));
   } catch (error) {
@@ -2019,10 +2160,11 @@ async function deleteSelectedTile() {
     await api(`/api/walls/${encodeURIComponent(state.wallId)}/tiles/${encodeURIComponent(state.selectedTileId)}`, {
       method: "DELETE"
     });
+    state.tileDrafts.delete(state.selectedTileId);
     state.selectedTileId = null;
     await loadWall({ renderPage: false, refresh: false });
     state.mode = "edit";
-    render();
+    render({ preserveCanvas: true });
     await refreshStatuses();
     showToast(t("messages.deleted"));
   } catch (error) {
@@ -2031,39 +2173,44 @@ async function deleteSelectedTile() {
   }
 }
 
+function customLayout(wall) {
+  const count = wall.tiles.length;
+  if (count > 144) return { ...wall, layoutPreset: "freeform" };
+  const gridColumns = Math.max(wall.gridColumns, Math.ceil(Math.sqrt(count)));
+  const gridRows = Math.max(wall.gridRows, Math.ceil(count / gridColumns));
+  return { ...wall, layoutPreset: "custom", gridColumns, gridRows };
+}
+
+function syncLayoutDrafts() {
+  if (state.wallDraft) {
+    delete state.wallDraft.gridColumns;
+    delete state.wallDraft.gridRows;
+  }
+  // New placements take precedence over the old geometry fields captured by
+  // an open inspector. Keep unsaved source and presentation fields.
+  for (const draft of state.tileDrafts.values()) {
+    for (const name of geometryFields) delete draft[name];
+  }
+}
+
 async function applyLayout(layout) {
   const preset = layoutPresets[layout];
   if (!preset || !state.wall) return;
-  const nextWall = {
-    ...state.wall,
-    tiles: state.wall.tiles.map(tile => ({ ...tile }))
-  };
-  nextWall.layoutPreset = layout;
-  if (!preset.freeform) {
-    nextWall.gridColumns = preset.columns;
-    nextWall.gridRows = preset.rows;
-    if (preset.positions) {
-      preset.positions.forEach((position, index) => {
-        if (!nextWall.tiles[index]) return;
-        Object.assign(nextWall.tiles[index], position);
-      });
-    } else {
-      nextWall.tiles.forEach(tile => normalizeClientPlacement(tile, preset.columns, preset.rows));
-    }
+  const next = layout === "custom" ? customLayout(state.wall) : { ...state.wall, layoutPreset: layout };
+  if (preset.positions) {
+    next.gridColumns = preset.columns;
+    next.gridRows = preset.rows;
+    next.tiles = state.wall.tiles.map((tile, i) => ({ ...tile, ...preset.positions[i] }));
   }
-
   try {
-    state.wall = await api(`/api/walls/${encodeURIComponent(state.wallId)}`, {
-      method: "PUT",
-      body: JSON.stringify(nextWall)
-    });
-    state.mode = "edit";
+    await savePresentation({ layout: layoutRequest(next) });
+    syncLayoutDrafts();
     render({ preserveCanvas: true });
     await refreshStatuses();
     showToast(t("messages.saved"));
   } catch (error) {
     console.error(error);
-    showToast(t("messages.saveFailed"));
+    showToast(errorMessage(error, t("messages.saveFailed")));
   }
 }
 
@@ -2077,13 +2224,12 @@ async function saveLayoutPreset() {
       body: JSON.stringify({ name: name.trim() })
     });
     await loadWall({ renderPage: false, refresh: false });
-    state.mode = "edit";
     render({ preserveCanvas: true });
     await refreshStatuses();
     showToast(t("messages.presetSaved"));
   } catch (error) {
     console.error(error);
-    showToast(t("messages.saveFailed"));
+    showToast(errorMessage(error, t("messages.saveFailed")));
   }
 }
 
@@ -2093,7 +2239,7 @@ async function applySavedLayout(presetId) {
       method: "POST",
       body: "{}"
     });
-    state.mode = "edit";
+    syncLayoutDrafts();
     render({ preserveCanvas: true });
     await refreshStatuses();
     showToast(t("messages.presetApplied"));
@@ -2110,7 +2256,6 @@ async function deleteSavedLayout(presetId) {
       method: "DELETE"
     });
     await loadWall({ renderPage: false, refresh: false });
-    state.mode = "edit";
     render({ preserveCanvas: true });
     await refreshStatuses();
     showToast(t("messages.presetDeleted"));
@@ -2156,8 +2301,7 @@ async function importSavedLayouts(event) {
       body: JSON.stringify({ schemaVersion: 1, conflictMode, presets })
     });
     state.wall = wall;
-    state.mode = "edit";
-    render();
+    render({ preserveCanvas: true });
     showToast(t("messages.presetImported", { count: presets.length }));
   } catch (error) {
     console.error(error);
@@ -2165,29 +2309,24 @@ async function importSavedLayouts(event) {
   }
 }
 
-function normalizeClientPlacement(tile, columns, rows) {
-  tile.column = clamp(Number(tile.column) || 0, 0, columns - 1);
-  tile.row = clamp(Number(tile.row) || 0, 0, rows - 1);
-  tile.columnSpan = clamp(Number(tile.columnSpan) || 1, 1, columns - tile.column);
-  tile.rowSpan = clamp(Number(tile.rowSpan) || 1, 1, rows - tile.row);
+function squareLayout(size, name) {
+  return {
+    columns: size, rows: size, visibleCount: size * size,
+    labelKey: `layouts.${name}`, tooltipKey: `tooltips.layout${name[0].toUpperCase()}${name.slice(1)}`,
+    icon: `layout-${name}`,
+    positions: Array.from({ length: size * size }, (_, i) => ({
+      column: i % size, row: Math.floor(i / size), columnSpan: 1, rowSpan: 1
+    }))
+  };
 }
 
 const layoutPresets = {
-  "1x1": {
-    columns: 1, rows: 1, visibleCount: 1, labelKey: "layouts.one", tooltipKey: "tooltips.layoutOne", icon: "layout-one",
-    positions: [{ column: 0, row: 0, columnSpan: 1, rowSpan: 1 }]
-  },
-  "2x2": { columns: 2, rows: 2, visibleCount: 4, labelKey: "layouts.two", tooltipKey: "tooltips.layoutTwo", icon: "layout-two", positions: [
-    { column: 0, row: 0, columnSpan: 1, rowSpan: 1 },
-    { column: 1, row: 0, columnSpan: 1, rowSpan: 1 },
-    { column: 0, row: 1, columnSpan: 1, rowSpan: 1 },
-    { column: 1, row: 1, columnSpan: 1, rowSpan: 1 }
-  ] },
-  "3x3": { columns: 3, rows: 3, visibleCount: 9, labelKey: "layouts.three", tooltipKey: "tooltips.layoutThree", icon: "layout-three", positions: Array.from({ length: 9 }, (_, index) => ({
-    column: index % 3, row: Math.floor(index / 3), columnSpan: 1, rowSpan: 1
-  })) },
+  "1x1": squareLayout(1, "one"),
+  "2x2": squareLayout(2, "two"),
+  "3x3": squareLayout(3, "three"),
+  "4x4": squareLayout(4, "four"),
   focus: { columns: 3, rows: 3, visibleCount: 4, labelKey: "layouts.focus", tooltipKey: "tooltips.layoutFocus", icon: "layout-focus", positions: [
-    { column: 0, row: 0, columnSpan: 2, rowSpan: 2 },
+    { column: 0, row: 0, columnSpan: 2, rowSpan: 3 },
     { column: 2, row: 0, columnSpan: 1, rowSpan: 1 },
     { column: 2, row: 1, columnSpan: 1, rowSpan: 1 },
     { column: 2, row: 2, columnSpan: 1, rowSpan: 1 }
@@ -2197,11 +2336,11 @@ const layoutPresets = {
     { column: 0, row: 1, columnSpan: 1, rowSpan: 1 },
     { column: 1, row: 1, columnSpan: 1, rowSpan: 1 }
   ] },
-  custom: { columns: 12, rows: 12, visibleCount: null, labelKey: "layouts.custom", tooltipKey: "tooltips.layoutCustom", icon: "layout-custom" },
+  custom: { visibleCount: null, labelKey: "layouts.custom", tooltipKey: "tooltips.layoutCustom", icon: "layout-custom" },
   freeform: { freeform: true, visibleCount: null, labelKey: "layouts.freeform", tooltipKey: "tooltips.layoutFreeform", icon: "resize" }
 };
 
-const layoutPresetOrder = ["1x1", "2x2", "3x3", "focus", "twoPlusOne", "custom", "freeform"];
+const layoutPresetOrder = Object.keys(layoutPresets);
 
 function renderLayoutPresets() {
   const container = document.getElementById("layout-presets");
@@ -2256,8 +2395,9 @@ const themePresets = {
 
 function getVisibleTiles(wall = getWallRenderValues()) {
   const preset = layoutPresets[wall.layoutPreset] || layoutPresets["2x2"];
+  if (isFreeformWall(wall)) return wall.tiles;
   const limit = preset.visibleCount ?? wall.tiles.length;
-  return wall.tiles.slice(0, limit);
+  return gridTiles(wall.tiles.slice(0, limit), wall.gridColumns, wall.gridRows);
 }
 
 function setMode(mode) {
@@ -2267,6 +2407,7 @@ function setMode(mode) {
   if (state.mode === "edit" && state.session.editorProtectionEnabled && !state.session.editor)
     state.inspectorTarget = "access";
   render({ preserveCanvas: true });
+  if (nextMode === "wall") refreshStatuses();
 }
 
 function updateTileSelection() {
@@ -2276,27 +2417,43 @@ function updateTileSelection() {
 }
 
 async function refreshStatuses() {
-  if (!state.wall) return;
+  if (!state.wall || state.polling || document.hidden) return;
+  state.polling = true;
   try {
-    const statuses = await api(`/api/walls/${encodeURIComponent(state.wallId)}/status`);
+    const current = state.wall;
+    const query = state.mode === "wall" && current.revision ? "?since=" + encodeURIComponent(current.revision) : "";
+    const result = await api(`/api/walls/${encodeURIComponent(state.wallId)}/status${query}`, { cache: "no-store" });
+    if (current !== state.wall) return;
+    const statuses = Array.isArray(result) ? result : result.statuses;
     state.statusByTile = new Map(statuses.map(status => [status.tileId, status]));
+    // An edit or local save may have started while this poll was in flight.
+    if (query && state.mode === "wall" && !state.savingPlacement && !Array.isArray(result)) {
+      const { wall, editor, editorProtectionEnabled } = result;
+      if (wall || editor !== state.session.editor || editorProtectionEnabled !== state.session.editorProtectionEnabled) {
+        state.session = { editor, editorProtectionEnabled };
+        if (wall) state.wall = wall;
+        render({ preserveCanvas: true });
+      }
+    }
     document.querySelectorAll(".stream-tile").forEach(tileElement => {
       const status = state.statusByTile.get(tileElement.dataset.tileId);
-      const localError = state.players.get(tileElement.dataset.tileId)?.localErrorDetail;
-      if (localError) {
-        setVisualTileStatus(tileElement, "error", localError, status?.detectedCodec);
-      } else if (status) {
-        setVisualTileStatus(tileElement, status.state, statusLabel(status.state), status.detectedCodec);
-      }
+      const player = state.players.get(tileElement.dataset.tileId);
+      player?.observeStatus(status);
+      const sourceError = status?.state?.toLowerCase() === "error" && status.error;
+      const detail = sourceError || player?.localErrorDetail;
+      const name = player?.reportedState || status?.state;
+      setVisualTileStatus(tileElement, sourceError ? "error" : name, detail);
     });
   } catch (error) {
     console.debug("status refresh failed", error);
+  } finally {
+    state.polling = false;
   }
 }
 
 function handleVisibilityChange() {
   if (document.hidden) suspendPlayers();
-  else resumePlayers();
+  else { resumePlayers(); refreshStatuses(); }
 }
 
 function suspendPlayers() {
@@ -2308,557 +2465,23 @@ function resumePlayers() {
   for (const player of state.players.values()) player.resume();
 }
 
-function setVisualTileStatus(tileElement, stateName, detail, detectedCodec = "") {
-  const statusElement = tileElement.querySelector(".tile-status");
-  if (!statusElement) return;
-  statusElement.dataset.state = String(stateName || "idle").toLowerCase();
-  statusElement.querySelector("[data-status-text]").textContent = detail || t("status.waiting");
-  statusElement.querySelector("[data-detected-codec]").textContent = detectedCodec || "";
+function setVisualTileStatus(tileElement, stateName, detail) {
+  const status = tileElement.querySelector(".tile-status");
+  const tile = state.wall?.tiles.find(item => item.id === tileElement.dataset.tileId);
+  const name = String(stateName || "idle").toLowerCase();
+  const text = !tile?.host && !state.auth.readOnly ? t("status.configure")
+    : tile.enabled && name === "error" ? detail || t("status.error") : t("status.noVideo");
+  if (status.dataset.state !== name) status.dataset.state = name;
+  if (status.textContent !== text) status.textContent = text;
+  if (tile?.id === state.selectedTileId) {
+    const label = document.getElementById("inspector-status");
+    if (label) label.textContent = statusLabel(tile, name);
+  }
 }
 
 function stopPlayers() {
   for (const player of state.players.values()) player.stop();
   state.players.clear();
-}
-
-class StreamPlayer {
-  static mediaHealthTimeoutMs = 7000;
-
-  constructor(host, tile, onStatus) {
-    this.host = host;
-    this.tile = tile;
-    this.onStatus = onStatus;
-    this.socket = null;
-    this.socketMediaKind = null;
-    this.decoder = null;
-    this.decoderPromise = null;
-    this.pendingEncodedFrames = [];
-    this.reader = null;
-    this.video = null;
-    this.canvas = null;
-    this.canvasContext = null;
-    this.hls = null;
-    this.capabilities = null;
-    this.modes = [];
-    this.modeIndex = 0;
-    this.activeMode = null;
-    this.transportHealthy = false;
-    this.healthTimer = 0;
-    this.image = null;
-    this.objectUrl = null;
-    this.stopped = false;
-    this.suspended = false;
-    this.localErrorDetail = "";
-    this.reportedState = null;
-    this.reportedDetail = null;
-    this.reconnectTimer = 0;
-    this.reconnectDelay = 500;
-    this.connect();
-  }
-
-  async connect() {
-    if (this.stopped || this.suspended) return;
-    this.clearReconnect();
-    this.disposeTransport();
-    if (navigator.onLine === false) {
-      this.report("reconnecting", t("status.reconnecting"));
-      this.scheduleReconnect();
-      return;
-    }
-
-    this.report("connecting", t("status.connecting"));
-    let capabilities = null;
-    try {
-      const response = await fetch(`/api/streams/${encodeURIComponent(state.wallId)}/${encodeURIComponent(this.tile.id)}/capabilities`, {
-        cache: "no-store",
-        credentials: "same-origin"
-      });
-      if (response.ok) capabilities = await response.json();
-    } catch {
-      // The direct transport remains the compatibility baseline if the
-      // optional capability endpoint or gateway is unavailable.
-    }
-    if (this.stopped || this.suspended) return;
-
-    this.capabilities = capabilities;
-    this.modes = this.createModes(capabilities);
-    this.modeIndex = 0;
-    this.activateMode();
-  }
-
-  createModes(capabilities) {
-    const modes = [];
-    const add = (type, url, label) => {
-      if (!url || modes.some(mode => mode.type === type && mode.url === url)) return;
-      modes.push({ type, url, label });
-    };
-    const direct = capabilities?.direct || {};
-    const gateway = capabilities?.gateway || {};
-
-    if (this.tile.codec === "mjpeg") {
-      add("mjpeg", direct.mjpeg, "MJPEG");
-      add("webrtc", gateway.h264WebRtc, "H.264");
-      add("hls", gateway.h264Hls, "HLS");
-    } else {
-      add("webrtc", gateway.webRtc, "WebRTC");
-      add("socket", direct.webSocket, "WebCodecs");
-      add("webrtc", gateway.h264WebRtc, "H.264 fallback");
-      add("hls", gateway.hls, "HLS");
-      add("hls", gateway.h264Hls, "H.264 HLS");
-    }
-
-    if (modes.length === 0) {
-      add(this.tile.codec === "mjpeg" ? "mjpeg" : "socket",
-        this.tile.codec === "mjpeg" ? direct.mjpeg : direct.webSocket,
-        this.tile.codec === "mjpeg" ? "MJPEG" : "WebCodecs");
-    }
-    return modes;
-  }
-
-  activateMode() {
-    if (this.stopped || this.suspended) return;
-    const mode = this.modes[this.modeIndex];
-    if (!mode) {
-      this.report("reconnecting", t("status.reconnecting"));
-      this.scheduleReconnect();
-      return;
-    }
-
-    this.activeMode = mode;
-    this.transportHealthy = false;
-    this.armHealthTimeout(mode);
-    try {
-      if (mode.type === "mjpeg") this.connectMjpegImage(mode.url);
-      else if (mode.type === "socket") this.connectSocket(mode.url);
-      else if (mode.type === "webrtc") this.connectWebRtc(mode.url);
-      else if (mode.type === "hls") this.connectHls(mode.url);
-    } catch (error) {
-      this.failActiveMode(error);
-    }
-  }
-
-  failActiveMode(error) {
-    if (this.stopped || this.suspended) return;
-    const failedMode = this.activeMode;
-    this.disposeTransport();
-    if (this.modeIndex + 1 < this.modes.length) {
-      this.modeIndex++;
-      this.report("reconnecting", failedMode?.label || t("status.reconnecting"));
-      this.activateMode();
-      return;
-    }
-
-    this.report("reconnecting", error?.message || t("status.reconnecting"));
-    this.scheduleReconnect();
-  }
-
-  markHealthy() {
-    this.reconnectDelay = 500;
-    this.clearHealthTimeout();
-  }
-
-  armHealthTimeout(mode) {
-    this.clearHealthTimeout();
-    this.healthTimer = window.setTimeout(() => {
-      this.healthTimer = 0;
-      if (this.activeMode === mode && !this.transportHealthy &&
-          !this.stopped && !this.suspended) {
-        this.failActiveMode(new Error(t("status.noSignal")));
-      }
-    }, StreamPlayer.mediaHealthTimeoutMs);
-  }
-
-  clearHealthTimeout() {
-    if (!this.healthTimer) return;
-    window.clearTimeout(this.healthTimer);
-    this.healthTimer = 0;
-  }
-
-  scheduleReconnect() {
-    if (this.stopped || this.suspended || this.reconnectTimer) return;
-    const delay = this.reconnectDelay;
-    this.reconnectDelay = Math.min(15000, Math.ceil(this.reconnectDelay * 1.8));
-    this.reconnectTimer = window.setTimeout(() => {
-      this.reconnectTimer = 0;
-      this.connect();
-    }, delay);
-  }
-
-  clearReconnect() {
-    if (!this.reconnectTimer) return;
-    window.clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = 0;
-  }
-
-  connectMjpegImage(url) {
-    const image = document.createElement("img");
-    image.alt = this.tile.title || t("labels.video");
-    image.addEventListener("load", () => {
-      if (this.image !== image) return;
-      this.transportHealthy = true;
-      this.markHealthy();
-      this.report("streaming", t("status.streaming"));
-    });
-    image.addEventListener("error", () => {
-      if (this.image !== image || this.stopped || this.suspended) return;
-      this.failActiveMode(new Error(t("status.noSignal")));
-    });
-    image.src = url + (url.includes("?") ? "&" : "?") + "attempt=" + Date.now();
-    this.image = image;
-    this.host.appendChild(image);
-    this.report("connecting", t("status.connecting"));
-  }
-
-  connectSocket(url) {
-    if (!("WebSocket" in window)) {
-      this.failActiveMode(new Error(t("status.unsupported")));
-      return;
-    }
-    const socketUrl = url.startsWith("ws:") || url.startsWith("wss:")
-      ? url
-      : (window.location.protocol === "https:" ? "wss" : "ws") + "://" + window.location.host + url;
-    const socket = new WebSocket(socketUrl);
-    socket.binaryType = "arraybuffer";
-    this.socket = socket;
-    socket.addEventListener("open", () => {
-      if (this.socket === socket) this.report("connecting", t("status.connecting"));
-    });
-    socket.addEventListener("message", event => {
-      if (this.socket === socket) this.handleSocketMessage(event);
-    });
-    socket.addEventListener("error", () => {
-      if (this.socket !== socket || this.stopped || this.suspended) return;
-      if (!this.transportHealthy) this.failActiveMode(new Error(t("status.noSignal")));
-      else {
-        this.report("reconnecting", t("status.reconnecting"));
-        this.scheduleReconnect();
-      }
-    });
-    socket.addEventListener("close", () => {
-      if (this.socket !== socket) return;
-      this.socket = null;
-      if (!this.stopped && !this.suspended) {
-        if (!this.transportHealthy) this.failActiveMode(new Error(t("status.noSignal")));
-        else {
-          this.report("reconnecting", t("status.reconnecting"));
-          this.scheduleReconnect();
-        }
-      }
-    });
-  }
-
-  createVideoElement() {
-    const video = document.createElement("video");
-    video.autoplay = true;
-    video.muted = true;
-    video.playsInline = true;
-    video.controls = false;
-    this.video = video;
-    this.host.appendChild(video);
-    return video;
-  }
-
-  connectWebRtc(url) {
-    if (typeof window.MediaMTXWebRTCReader !== "function") {
-      this.failActiveMode(new Error(t("status.webRtcUnavailable")));
-      return;
-    }
-
-    const video = this.createVideoElement();
-    let reader = null;
-    reader = new window.MediaMTXWebRTCReader({
-      url,
-      onError: error => {
-        if (this.reader !== reader || this.stopped || this.suspended) return;
-        if (!this.transportHealthy) this.failActiveMode(new Error(String(error)));
-        else this.report("reconnecting", t("status.reconnecting"));
-      },
-      onTrack: event => {
-        if (this.reader !== reader || this.stopped || this.suspended) return;
-        const stream = event.streams?.[0];
-        if (!stream) return;
-        video.srcObject = stream;
-        video.play().catch(() => {});
-        this.transportHealthy = true;
-        this.markHealthy();
-        this.report("streaming", t("status.streaming"));
-      }
-    });
-    this.reader = reader;
-    this.report("connecting", t("status.connecting"));
-  }
-
-  connectHls(url) {
-    const video = this.createVideoElement();
-    video.addEventListener("playing", () => {
-      if (this.video !== video) return;
-      this.transportHealthy = true;
-      this.markHealthy();
-      this.report("streaming", t("status.streaming"));
-    });
-    video.addEventListener("error", () => {
-      if (this.video !== video || this.stopped || this.suspended) return;
-      this.failActiveMode(new Error(t("status.noSignal")));
-    });
-
-    const HlsCtor = window.Hls;
-    if (HlsCtor && typeof HlsCtor.isSupported === "function" && HlsCtor.isSupported()) {
-      const hls = new HlsCtor({
-        enableWorker: true,
-        lowLatencyMode: true
-      });
-      this.hls = hls;
-      hls.on(HlsCtor.Events.ERROR, (_, data) => {
-        if (this.hls !== hls || this.stopped || this.suspended || !data?.fatal) return;
-        this.failActiveMode(new Error(data.details || t("status.noSignal")));
-      });
-      hls.on(HlsCtor.Events.MEDIA_ATTACHED, () => {
-        if (this.hls === hls) hls.loadSource(url);
-      });
-      hls.attachMedia(video);
-      this.report("connecting", t("status.connecting"));
-      return;
-    }
-
-    if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      video.src = url;
-      video.play().catch(() => {});
-      this.report("connecting", t("status.connecting"));
-      return;
-    }
-
-    this.failActiveMode(new Error(t("status.hlsUnavailable")));
-  }
-
-  handleSocketMessage(event) {
-    if (typeof event.data === "string") {
-      let message;
-      try {
-        message = JSON.parse(event.data);
-      } catch {
-        this.report("error", t("status.noSignal"));
-        return;
-      }
-      if (message.kind === "h264") {
-        this.socketMediaKind = "h264";
-        this.configureDecoder(message.codec || "avc1.42E01E", "h264");
-      }
-      if (message.kind === "h265") {
-        this.socketMediaKind = "h265";
-        this.configureDecoder(message.codec || "hvc1.1.6.L120.B0", "h265");
-      }
-      if (message.kind === "mjpeg") this.prepareMjpegSocket();
-      if (message.kind === "unsupported") this.report("error", message.reason || t("status.unsupported"));
-      return;
-    }
-
-    if (this.decoder) {
-      this.decodeEncodedVideo(event.data);
-      return;
-    }
-    if (this.decoderPromise) {
-      if (this.pendingEncodedFrames.length < 8) this.pendingEncodedFrames.push(event.data);
-      return;
-    }
-    if (this.socketMediaKind === "h264" || this.socketMediaKind === "h265") {
-      return;
-    }
-    this.renderMjpegSocket(event.data);
-  }
-
-  configureDecoder(codec, kind) {
-    if (!("VideoDecoder" in window)) {
-      this.failActiveMode(new Error(kind === "h265" ? t("status.h265Unavailable") : t("status.webCodecsUnavailable")));
-      return;
-    }
-    if (this.decoder || this.decoderPromise) return;
-
-    const socket = this.socket;
-    const config = { codec, optimizeForLatency: true };
-    if (kind === "h264") config.avc = { format: "annexb" };
-
-    const promise = this.createDecoder(config, kind, socket)
-      .catch(error => {
-        this.pendingEncodedFrames = [];
-        if (this.socket === socket && !this.stopped && !this.suspended) {
-          this.failActiveMode(new Error(error.message || (kind === "h265"
-            ? t("status.h265Unavailable")
-            : t("status.webCodecsUnavailable"))));
-        }
-      })
-      .finally(() => {
-        if (this.decoderPromise === promise) this.decoderPromise = null;
-      });
-    this.decoderPromise = promise;
-  }
-
-  async createDecoder(config, kind, socket) {
-    if (typeof VideoDecoder.isConfigSupported !== "function")
-      throw new Error(kind === "h265" ? t("status.h265Unavailable") : t("status.webCodecsUnavailable"));
-
-    const support = await VideoDecoder.isConfigSupported(config);
-    if (!support.supported)
-      throw new Error(kind === "h265" ? t("status.h265Unavailable") : t("status.webCodecsUnavailable"));
-    if (this.socket !== socket || this.stopped || this.suspended) return;
-
-    const decoder = new VideoDecoder({
-        output: frame => {
-          let canvas = this.canvas;
-          if (!canvas || !canvas.isConnected) {
-            canvas = this.host.querySelector("canvas");
-          }
-          if (!canvas) {
-            canvas = document.createElement("canvas");
-            this.host.appendChild(canvas);
-          }
-          this.canvas = canvas;
-          const width = frame.displayWidth || frame.codedWidth;
-          const height = frame.displayHeight || frame.codedHeight;
-          if (canvas.width !== width || canvas.height !== height || !this.canvasContext) {
-            canvas.width = width;
-            canvas.height = height;
-            this.canvasContext = canvas.getContext("2d", {
-              alpha: false,
-              desynchronized: true
-            });
-          }
-          this.canvasContext?.drawImage(frame, 0, 0, width, height);
-          frame.close();
-          this.transportHealthy = true;
-          this.markHealthy();
-          this.report("streaming", t("status.streaming"));
-        },
-        error: error => {
-          if (!this.stopped && !this.suspended) {
-            if (!this.transportHealthy) this.failActiveMode(error);
-            else this.report("error", error.message || t("status.noSignal"));
-          }
-        }
-      });
-    this.decoder = decoder;
-    decoder.configure(config);
-    const pending = this.pendingEncodedFrames.splice(0);
-    for (const buffer of pending) this.decodeEncodedVideo(buffer);
-  }
-
-  decodeEncodedVideo(buffer) {
-    if (!this.decoder || buffer.byteLength < 9) return;
-    try {
-      const view = new DataView(buffer);
-      const keyFrame = (view.getUint8(0) & 1) !== 0;
-      const timestamp = Number(view.getBigInt64(1, true));
-      const data = new Uint8Array(buffer, 9);
-      this.decoder.decode(new EncodedVideoChunk({
-        type: keyFrame ? "key" : "delta",
-        timestamp,
-        data
-      }));
-    } catch (error) {
-      this.report("error", error.message || t("status.noSignal"));
-    }
-  }
-
-  prepareMjpegSocket() {
-    if (!this.image) {
-      this.image = document.createElement("img");
-      this.image.alt = this.tile.title || t("labels.video");
-      this.host.appendChild(this.image);
-    }
-  }
-
-  renderMjpegSocket(data) {
-    this.prepareMjpegSocket();
-    const nextUrl = URL.createObjectURL(new Blob([data], { type: "image/jpeg" }));
-    const previousUrl = this.objectUrl;
-    this.objectUrl = nextUrl;
-    this.image.onload = () => {
-      if (previousUrl) URL.revokeObjectURL(previousUrl);
-      this.transportHealthy = true;
-      this.markHealthy();
-      this.report("streaming", t("status.streaming"));
-    };
-    this.image.src = nextUrl;
-  }
-
-  report(stateName, detail) {
-    if (stateName === "error") this.localErrorDetail = detail || t("status.error");
-    else this.localErrorDetail = "";
-    if (this.reportedState === stateName && this.reportedDetail === detail) return;
-    this.reportedState = stateName;
-    this.reportedDetail = detail;
-    this.onStatus({ state: stateName, detail });
-  }
-
-  suspend() {
-    if (this.stopped || this.suspended) return;
-    this.suspended = true;
-    this.clearReconnect();
-    this.disposeTransport();
-  }
-
-  resume() {
-    if (this.stopped || !this.suspended) return;
-    this.suspended = false;
-    this.retryNow();
-  }
-
-  retryNow() {
-    if (this.stopped || this.suspended) return;
-    if (this.socket?.readyState === WebSocket.OPEN || this.transportHealthy || this.reconnectTimer) return;
-    this.clearReconnect();
-    this.reconnectDelay = 500;
-    this.connect();
-  }
-
-  disposeTransport() {
-    this.clearHealthTimeout();
-    const reader = this.reader;
-    this.reader = null;
-    if (reader) reader.close();
-
-    const hls = this.hls;
-    this.hls = null;
-    if (hls) hls.destroy();
-
-    const socket = this.socket;
-    this.socket = null;
-    this.socketMediaKind = null;
-    if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
-
-    const decoder = this.decoder;
-    this.decoder = null;
-    this.decoderPromise = null;
-    this.pendingEncodedFrames = [];
-    this.canvas = null;
-    this.canvasContext = null;
-    if (decoder && decoder.state !== "closed") decoder.close();
-
-    const image = this.image;
-    this.image = null;
-    image?.remove();
-    const video = this.video;
-    this.video = null;
-    if (video) {
-      video.pause();
-      video.srcObject = null;
-      video.removeAttribute("src");
-      video.load();
-      video.remove();
-    }
-    if (this.objectUrl) {
-      URL.revokeObjectURL(this.objectUrl);
-      this.objectUrl = null;
-    }
-    this.activeMode = null;
-    this.transportHealthy = false;
-  }
-
-  stop() {
-    this.stopped = true;
-    this.suspended = true;
-    this.clearReconnect();
-    this.disposeTransport();
-  }
 }
 
 function applyLabels(root) {
@@ -2872,6 +2495,7 @@ function applyLabels(root) {
     const label = t(element.dataset.labelKey);
     element.setAttribute("aria-label", label);
     if (element.dataset.tooltipKey) element.dataset.tooltip = t(element.dataset.tooltipKey);
+    if (element.closest(".layout-strip")) element.title = element.dataset.tooltip || label;
   });
   root.querySelectorAll("[data-placeholder-key]").forEach(element => {
     element.setAttribute("placeholder", t(element.dataset.placeholderKey));
@@ -2937,17 +2561,8 @@ function selectOptions(options, selected) {
   return options.map(([value, key]) => `<option value="${escapeAttribute(value)}" ${value === selected ? "selected" : ""}>${escapeHtml(t(key))}</option>`).join("");
 }
 
-function layoutLabel(layout) {
-  const preset = layoutPresets[layout] || layoutPresets["2x2"];
-  return t(preset.labelKey);
-}
-
-function optionLabel(value) {
-  const key = value === "mjpeg" ? "options.mjpeg" : value === "h264" ? "options.h264" : value === "h265" ? "options.h265" : value === "rtsp" ? "options.rtsp" : value === "rtp" ? "options.rtp" : value === "udp" ? "options.udp" : value;
-  return t(key);
-}
-
-function statusLabel(value) {
+function statusLabel(tile, value) {
+  if (tile?.host && !tile.enabled) return t("status.paused");
   const key = String(value || "idle").toLowerCase();
   return t(`status.${key}`);
 }
@@ -2972,16 +2587,27 @@ function isDevelopmentHost() {
 }
 
 async function api(path, options = {}) {
+  const generation = state.sessionGeneration;
   const request = { ...options, headers: { "Content-Type": "application/json", ...(options.headers || {}) } };
   const response = await fetch(path, request);
+  if (generation !== state.sessionGeneration) throw new DOMException("Session ended", "AbortError");
   if (!response.ok) {
     const error = await createApiError(response);
-    if (response.status === 401 && state.auth.enabled && !path.startsWith("/api/auth/"))
-      showAccessGate(error.message);
+    if (response.status === 401 && error.code === "authenticationRequired") {
+      state.auth.enabled = true;
+      showAccessGate(errorMessage(error, t("messages.authFailed")));
+    } else if (response.status === 403 && error.code === "editorAccessRequired") {
+      state.session = { editor: false, editorProtectionEnabled: true };
+      state.inspectorTarget = "access";
+      state.mode = "edit";
+      render({ preserveCanvas: true });
+    }
     throw error;
   }
   if (response.status === 204) return null;
-  return response.json();
+  const result = await response.json();
+  if (generation !== state.sessionGeneration) throw new DOMException("Session ended", "AbortError");
+  return result;
 }
 
 async function createApiError(response) {
@@ -3040,7 +2666,7 @@ function sourceTestMessage(result) {
 
 function getWallId() {
   const parts = window.location.pathname.split("/").filter(Boolean);
-  return parts[1] || "default";
+  return parts[1] ? decodeURIComponent(parts[1]) : "default";
 }
 
 function safeColor(value, fallback) {

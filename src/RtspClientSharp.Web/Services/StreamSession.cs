@@ -29,7 +29,6 @@ public sealed class StreamSession : IAsyncDisposable
     private long _frameCount;
     private long _lastFrameUnixMilliseconds;
     private string? _browserCodec;
-    private PublishedFrame? _latestKeyFrame;
 
     public StreamSession(VideoTileConfig tile, ILogger<StreamSession> logger)
     {
@@ -41,12 +40,25 @@ public sealed class StreamSession : IAsyncDisposable
 
     public static string CreateSourceKey(VideoTileConfig tile)
     {
+        // Match the options actually consumed by each receiver. Two UDP listeners
+        // for the same MJPEG source can split packets or starve one viewer group.
+        if (tile.Protocol is SourceProtocol.Rtp or SourceProtocol.Udp)
+        {
+            return string.Join("|", "direct", tile.Host.Trim(), tile.Port, ParseMediaTransport(tile.Transport),
+                tile.Codec, H264Parameters(tile), H265Parameters(tile));
+        }
+
         string passwordMarker = Convert.ToHexString(SHA256.HashData(
             Encoding.UTF8.GetBytes(tile.Password ?? string.Empty)));
         return string.Join("|", tile.Protocol, tile.Host.Trim().ToLowerInvariant(), tile.Port,
-            tile.Path.Trim(), tile.Username.Trim(), passwordMarker, tile.Transport, tile.Codec,
-            tile.H264SpsPpsBase64.Trim(), tile.H265VpsSpsPpsBase64.Trim());
+            tile.Path.Trim(), tile.Username.Trim(), passwordMarker, ParseRtpTransport(tile.Transport));
     }
+
+    private static string? H264Parameters(VideoTileConfig tile) =>
+        tile.Codec is StreamCodec.Auto or StreamCodec.H264 ? tile.H264SpsPpsBase64?.Trim() : null;
+
+    private static string? H265Parameters(VideoTileConfig tile) =>
+        tile.Codec is StreamCodec.Auto or StreamCodec.H265 ? tile.H265VpsSpsPpsBase64?.Trim() : null;
 
     public bool TryAddViewer(int maximumViewers)
     {
@@ -79,12 +91,10 @@ public sealed class StreamSession : IAsyncDisposable
             SingleWriter = false
         });
 
+        // A subscription is a live feed. In particular, Test source must never
+        // succeed on a cached key frame after a camera has stopped sending.
         lock (_sync)
-        {
             _subscribers[id] = channel;
-            if (_latestKeyFrame is { } keyFrame)
-                channel.Writer.TryWrite(keyFrame);
-        }
 
         return new FrameSubscription(this, id, channel);
     }
@@ -251,8 +261,8 @@ public sealed class StreamSession : IAsyncDisposable
         using var rtpClient = new DirectRtpClient(connectionParameters)
         {
             VideoCodec = ParseCodec(_tile.Codec),
-            H264SpsPpsBytes = DecodeBase64(_tile.H264SpsPpsBase64),
-            H265VpsSpsPpsBytes = DecodeBase64(_tile.H265VpsSpsPpsBase64),
+            H264SpsPpsBytes = DecodeBase64(H264Parameters(_tile)),
+            H265VpsSpsPpsBytes = DecodeBase64(H265Parameters(_tile)),
             UseInlineFrameDelivery = true,
             Timeout = 3000
         };
@@ -290,51 +300,23 @@ public sealed class StreamSession : IAsyncDisposable
 
         lock (_sync)
         {
-            if (published.Codec != null)
-                _detectedCodec = published.Kind switch
-                {
-                    BrowserMediaKind.Mjpeg => "MJPEG",
-                    BrowserMediaKind.H264 => "H.264",
-                    BrowserMediaKind.H265 => "H.265",
-                    _ => published.Codec
-                };
-
-            if (published.Kind == BrowserMediaKind.H264)
+            (_detectedCodec, _browserOutput) = published.Kind switch
             {
-                _browserOutput = "H.264 WebCodecs";
-                _detectedCodec = "H.264";
-            }
-            else if (published.Kind == BrowserMediaKind.Mjpeg)
-            {
-                _browserOutput = "MJPEG multipart or WebSocket";
-                _detectedCodec = "MJPEG";
-            }
-            else if (published.Kind == BrowserMediaKind.H265)
-            {
-                _browserOutput = "H.265 WebCodecs";
-                _detectedCodec = "H.265";
-            }
-
+                BrowserMediaKind.H264 => ("H.264", "H.264 WebCodecs"),
+                BrowserMediaKind.H265 => ("H.265", "H.265 WebCodecs"),
+                BrowserMediaKind.Mjpeg => ("MJPEG", "MJPEG multipart or WebSocket"),
+                _ => ("Auto", "Waiting for source")
+            };
             _error = null;
             _state = "Streaming";
-            _lastFrameUnixMilliseconds = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (published.Kind is BrowserMediaKind.H264 or BrowserMediaKind.H265)
-            {
-                string codec = published.Codec ?? _browserCodec ??
-                    (published.Kind == BrowserMediaKind.H264 ? "avc1.42E01E" : "hvc1.1.6.L120.B0");
-                _browserCodec = codec;
-                PublishedFrame normalized = published with { Codec = codec };
-                if (normalized.KeyFrame)
-                    _latestKeyFrame = normalized;
+            _lastFrameUnixMilliseconds = published.CapturedAt.ToUnixTimeMilliseconds();
+            if (published.KeyFrame)
+                _browserCodec = published.Codec;
+            else if (_browserCodec != null)
+                published = published with { Codec = _browserCodec };
 
-                foreach (Channel<PublishedFrame> subscriber in _subscribers.Values)
-                    subscriber.Writer.TryWrite(normalized);
-            }
-            else
-            {
-                foreach (Channel<PublishedFrame> subscriber in _subscribers.Values)
-                    subscriber.Writer.TryWrite(published);
-            }
+            foreach (Channel<PublishedFrame> subscriber in _subscribers.Values)
+                subscriber.Writer.TryWrite(published);
         }
     }
 
@@ -342,7 +324,7 @@ public sealed class StreamSession : IAsyncDisposable
     {
         if (_tile.Protocol == SourceProtocol.Rtsp)
         {
-            Uri uri = BuildRtspUri();
+            Uri uri = _tile.GetRtspUri();
             if (string.IsNullOrWhiteSpace(_tile.Username))
             {
                 return new ConnectionParameters(uri)
@@ -368,22 +350,6 @@ public sealed class StreamSession : IAsyncDisposable
             TransportMode = ParseMediaTransport(_tile.Transport),
             MulticastInterfaceAddress = null
         };
-    }
-
-    private Uri BuildRtspUri()
-    {
-        string path = string.IsNullOrWhiteSpace(_tile.Path) ? "/" : _tile.Path.Trim();
-        if (Uri.TryCreate(path, UriKind.Absolute, out Uri? absolute) &&
-            (absolute.Scheme.Equals("rtsp", StringComparison.OrdinalIgnoreCase) ||
-             absolute.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase)))
-        {
-            return new UriBuilder(absolute) { UserName = string.Empty, Password = string.Empty }.Uri;
-        }
-
-        if (!path.StartsWith('/'))
-            path = "/" + path;
-
-        return new UriBuilder("rtsp", _tile.Host.Trim(), _tile.Port, path).Uri;
     }
 
     private static MediaTransportMode ParseMediaTransport(StreamTransport transport)
@@ -449,7 +415,7 @@ public sealed class StreamSession : IAsyncDisposable
             subscriber.Writer.TryComplete();
     }
 
-    private static byte[] DecodeBase64(string value)
+    private static byte[] DecodeBase64(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
             return Array.Empty<byte>();

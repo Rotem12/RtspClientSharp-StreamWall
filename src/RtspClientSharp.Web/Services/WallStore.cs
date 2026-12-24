@@ -85,7 +85,7 @@ public sealed class WallStore
             if (walls.Count == 0)
             {
                 walls.Add(WallConfig.CreateDefault());
-                await WriteUnsafeAsync(walls, token).ConfigureAwait(false);
+                await WriteUnsafeAsync(walls, token, walls[0]).ConfigureAwait(false);
             }
 
             foreach (WallConfig wall in walls)
@@ -93,7 +93,7 @@ public sealed class WallStore
 
             if (_credentialMigrationNeeded)
             {
-                await WriteUnsafeAsync(walls, token, createBackup: false).ConfigureAwait(false);
+                await WriteUnsafeAsync(walls, token, null, createBackup: false).ConfigureAwait(false);
                 _credentialMigrationNeeded = false;
             }
 
@@ -139,16 +139,41 @@ public sealed class WallStore
                 {
                     VideoTileConfig? oldTile = existing.Tiles.FirstOrDefault(old =>
                         string.Equals(old.Id, tile.Id, StringComparison.OrdinalIgnoreCase));
-                    if (oldTile != null && string.IsNullOrEmpty(tile.Password))
-                        tile.Password = oldTile.Password;
+                    if (oldTile != null)
+                        tile.KeepOmittedSourceValues(oldTile);
+                    else
+                        tile.SourceRevision = Guid.NewGuid();
                 }
 
                 int index = walls.IndexOf(existing);
                 walls[index] = incoming;
             }
 
-            await WriteUnsafeAsync(walls, token).ConfigureAwait(false);
+            await WriteUnsafeAsync(walls, token, incoming).ConfigureAwait(false);
             return incoming;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<WallConfig?> UpdatePresentationAsync(string wallId, WallPresentationRequest edit,
+        CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            List<WallConfig> walls = await ReadUnsafeAsync(token).ConfigureAwait(false);
+            WallConfig? wall = walls.FirstOrDefault(item =>
+                string.Equals(item.Id, wallId, StringComparison.OrdinalIgnoreCase));
+            if (wall == null)
+                return null;
+
+            edit.ApplyTo(wall);
+            wall.Normalize();
+            await WriteUnsafeAsync(walls, token, wall).ConfigureAwait(false);
+            return wall;
         }
         finally
         {
@@ -172,9 +197,11 @@ public sealed class WallStore
                 return null;
 
             wall.Normalize();
-            LayoutPresetConfig? existing = wall.Presets.FirstOrDefault(preset =>
-                string.Equals(preset.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
             LayoutPresetConfig captured = LayoutPresetConfig.Capture(wall, name.Trim());
+            LayoutPresetConfig? existing = wall.Presets.FirstOrDefault(preset =>
+                string.Equals(preset.Name, captured.Name, StringComparison.OrdinalIgnoreCase));
+            if (existing == null && wall.Presets.Count >= 50)
+                throw new ArgumentException("A wall can contain up to 50 saved layouts.", nameof(name));
             if (existing == null)
                 wall.Presets.Add(captured);
             else
@@ -184,7 +211,7 @@ public sealed class WallStore
                 wall.Presets[index] = captured;
             }
 
-            await WriteUnsafeAsync(walls, token).ConfigureAwait(false);
+            await WriteUnsafeAsync(walls, token, wall).ConfigureAwait(false);
             return captured;
         }
         finally
@@ -207,24 +234,9 @@ public sealed class WallStore
             if (wall == null || preset == null)
                 return null;
 
-            wall.LayoutPreset = "custom";
-            wall.GridColumns = preset.GridColumns;
-            wall.GridRows = preset.GridRows;
-            foreach (VideoTileConfig tile in wall.Tiles)
-            {
-                LayoutTilePlacement? placement = preset.Placements.FirstOrDefault(item =>
-                    string.Equals(item.TileId, tile.Id, StringComparison.OrdinalIgnoreCase));
-                if (placement == null)
-                    continue;
-
-                tile.Column = placement.Column;
-                tile.Row = placement.Row;
-                tile.ColumnSpan = placement.ColumnSpan;
-                tile.RowSpan = placement.RowSpan;
-            }
-
+            preset.ApplyTo(wall);
             wall.Normalize();
-            await WriteUnsafeAsync(walls, token).ConfigureAwait(false);
+            await WriteUnsafeAsync(walls, token, wall).ConfigureAwait(false);
             return wall;
         }
         finally
@@ -248,7 +260,7 @@ public sealed class WallStore
                 return false;
 
             wall.Presets.Remove(preset);
-            await WriteUnsafeAsync(walls, token).ConfigureAwait(false);
+            await WriteUnsafeAsync(walls, token, wall).ConfigureAwait(false);
             return true;
         }
         finally
@@ -279,19 +291,22 @@ public sealed class WallStore
             wall.Normalize();
             foreach (LayoutPresetConfig imported in request.Presets)
             {
-                if (string.IsNullOrWhiteSpace(imported.Name))
+                if (imported == null || string.IsNullOrWhiteSpace(imported.Name))
                     throw new ArgumentException("Every imported layout needs a name.", nameof(request));
 
                 LayoutPresetConfig candidate = new()
                 {
                     Id = Guid.NewGuid().ToString("N"),
                     Name = imported.Name.Trim(),
+                    LayoutPreset = imported.LayoutPreset,
                     GridColumns = imported.GridColumns,
                     GridRows = imported.GridRows,
                     Placements = (imported.Placements ?? new List<LayoutTilePlacement>())
+                        .Where(placement => placement != null)
                         .Select(placement => new LayoutTilePlacement
                         {
                             TileId = placement.TileId,
+                            Geometry = placement.Geometry,
                             Column = placement.Column,
                             Row = placement.Row,
                             ColumnSpan = placement.ColumnSpan,
@@ -324,7 +339,7 @@ public sealed class WallStore
             if (wall.Presets.Count > 50)
                 throw new ArgumentException("A wall can contain up to 50 saved layouts.", nameof(request));
 
-            await WriteUnsafeAsync(walls, token).ConfigureAwait(false);
+            await WriteUnsafeAsync(walls, token, wall).ConfigureAwait(false);
             return wall;
         }
         finally
@@ -349,7 +364,7 @@ public sealed class WallStore
             wall.EditorPinHash = string.IsNullOrWhiteSpace(pin)
                 ? string.Empty
                 : EditorAccessService.HashPin(pin.Trim());
-            await WriteUnsafeAsync(walls, token).ConfigureAwait(false);
+            await WriteUnsafeAsync(walls, token, wall).ConfigureAwait(false);
             return wall;
         }
         finally
@@ -371,10 +386,12 @@ public sealed class WallStore
             if (wall == null)
                 return null;
 
-            tile.Id = string.IsNullOrWhiteSpace(tile.Id) ? Guid.NewGuid().ToString("N") : tile.Id;
             tile.Normalize(wall.GridColumns, wall.GridRows);
+            if (wall.Tiles.Any(existing => string.Equals(existing.Id, tile.Id, StringComparison.OrdinalIgnoreCase)))
+                throw new WallConflictException(ApiErrorCodes.DuplicateTile, "A video with this ID already exists.");
+            tile.SourceRevision = Guid.NewGuid();
             wall.Tiles.Add(tile);
-            await WriteUnsafeAsync(walls, token).ConfigureAwait(false);
+            await WriteUnsafeAsync(walls, token, wall).ConfigureAwait(false);
             return tile;
         }
         finally
@@ -384,9 +401,9 @@ public sealed class WallStore
     }
 
     public async Task<VideoTileConfig?> UpdateTileAsync(string wallId, string tileId,
-        VideoTileConfig incoming, CancellationToken token = default)
+        Func<VideoTileConfig, VideoTileConfig> edit, CancellationToken token = default)
     {
-        ArgumentNullException.ThrowIfNull(incoming);
+        ArgumentNullException.ThrowIfNull(edit);
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
@@ -398,13 +415,14 @@ public sealed class WallStore
             if (wall == null || existing == null)
                 return null;
 
+            existing.Normalize(wall.GridColumns, wall.GridRows);
+            VideoTileConfig incoming = edit(existing);
             incoming.Id = existing.Id;
-            if (string.IsNullOrEmpty(incoming.Password))
-                incoming.Password = existing.Password;
             incoming.Normalize(wall.GridColumns, wall.GridRows);
+            incoming.KeepOmittedSourceValues(existing);
             int index = wall.Tiles.IndexOf(existing);
             wall.Tiles[index] = incoming;
-            await WriteUnsafeAsync(walls, token).ConfigureAwait(false);
+            await WriteUnsafeAsync(walls, token, wall).ConfigureAwait(false);
             return incoming;
         }
         finally
@@ -428,7 +446,9 @@ public sealed class WallStore
                 return false;
 
             wall.Tiles.Remove(tile);
-            await WriteUnsafeAsync(walls, token).ConfigureAwait(false);
+            foreach (LayoutPresetConfig preset in wall.Presets)
+                preset.Placements.RemoveAll(placement => string.Equals(placement.TileId, tile.Id, StringComparison.OrdinalIgnoreCase));
+            await WriteUnsafeAsync(walls, token, wall).ConfigureAwait(false);
             return true;
         }
         finally
@@ -459,7 +479,7 @@ public sealed class WallStore
             var updateIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { tile.Id };
             foreach (TilePlacementChange change in placement.AdditionalPlacements ?? new List<TilePlacementChange>())
             {
-                if (string.IsNullOrWhiteSpace(change.TileId) || !updateIds.Add(change.TileId))
+                if (change == null || string.IsNullOrWhiteSpace(change.TileId) || !updateIds.Add(change.TileId))
                     return null;
 
                 VideoTileConfig? additionalTile = wall.Tiles.FirstOrDefault(item =>
@@ -479,7 +499,7 @@ public sealed class WallStore
                 updatedTile.Normalize(wall.GridColumns, wall.GridRows);
             }
 
-            await WriteUnsafeAsync(walls, token).ConfigureAwait(false);
+            await WriteUnsafeAsync(walls, token, wall).ConfigureAwait(false);
             return tile;
         }
         finally
@@ -510,7 +530,7 @@ public sealed class WallStore
             var updateIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { tile.Id };
             foreach (TileGeometryChange change in geometry.AdditionalGeometries ?? new List<TileGeometryChange>())
             {
-                if (string.IsNullOrWhiteSpace(change.TileId) || !updateIds.Add(change.TileId))
+                if (change == null || string.IsNullOrWhiteSpace(change.TileId) || !updateIds.Add(change.TileId))
                     return null;
 
                 VideoTileConfig? additionalTile = wall.Tiles.FirstOrDefault(item =>
@@ -531,7 +551,7 @@ public sealed class WallStore
                 updatedTile.Normalize(wall.GridColumns, wall.GridRows);
             }
 
-            await WriteUnsafeAsync(walls, token).ConfigureAwait(false);
+            await WriteUnsafeAsync(walls, token, wall).ConfigureAwait(false);
             return tile;
         }
         finally
@@ -552,12 +572,14 @@ public sealed class WallStore
         {
             foreach (VideoTileConfig tile in wall.Tiles ?? new List<VideoTileConfig>())
             {
-                if (string.IsNullOrEmpty(tile.Password))
-                    continue;
-
-                if (_credentialProtector.IsProtected(tile.Password))
-                    tile.Password = _credentialProtector.Unprotect(tile.Password);
-                else
+                if (!string.IsNullOrEmpty(tile.Password))
+                {
+                    if (_credentialProtector.IsProtected(tile.Password))
+                        tile.Password = _credentialProtector.Unprotect(tile.Password);
+                    else
+                        _credentialMigrationNeeded = true;
+                }
+                if (tile.NormalizeSourceUrl())
                     _credentialMigrationNeeded = true;
             }
         }
@@ -565,8 +587,12 @@ public sealed class WallStore
         return walls;
     }
 
-    private async Task WriteUnsafeAsync(List<WallConfig> walls, CancellationToken token, bool createBackup = true)
+    private async Task WriteUnsafeAsync(List<WallConfig> walls, CancellationToken token,
+        WallConfig? changed, bool createBackup = true)
     {
+        if (changed != null)
+            changed.Revision = Guid.NewGuid();
+
         List<(VideoTileConfig Tile, string Password)> plaintextCredentials = new();
         foreach (WallConfig wall in walls)
         {
@@ -582,7 +608,7 @@ public sealed class WallStore
 
         try
         {
-            if (createBackup)
+            if (createBackup && !_credentialMigrationNeeded)
                 await BackupCurrentUnsafeAsync(token).ConfigureAwait(false);
 
             string temporaryPath = _filePath + ".tmp";
@@ -592,6 +618,7 @@ public sealed class WallStore
             }
 
             File.Move(temporaryPath, _filePath, true);
+            _credentialMigrationNeeded = false;
         }
         finally
         {

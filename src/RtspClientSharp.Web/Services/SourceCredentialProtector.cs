@@ -21,7 +21,7 @@ public sealed class SourceCredentialProtector
 
     public string Protect(string? value)
     {
-        if (string.IsNullOrEmpty(value) || IsProtected(value))
+        if (string.IsNullOrEmpty(value))
             return value ?? string.Empty;
 
         return Prefix + _protector.Protect(value);

@@ -8,6 +8,9 @@ public static class ApiErrorCodes
     public const string InvalidEditorPin = "invalidEditorPin";
     public const string InvalidEditorPinFormat = "invalidEditorPinFormat";
     public const string EditorAccessRequired = "editorAccessRequired";
+    public const string InvalidWall = "invalidWall";
+    public const string DuplicateTile = "duplicateTile";
+    public const string SourceChanged = "sourceChanged";
     public const string SourceValidation = "sourceValidation";
     public const string SourceNotConfigured = "sourceNotConfigured";
     public const string Capacity = "capacity";

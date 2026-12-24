@@ -25,6 +25,8 @@ public sealed class SourceValidator
     {
         ArgumentNullException.ThrowIfNull(tile);
 
+        tile.NormalizeSourceUrl();
+
         // Empty disabled tiles are useful while building a wall and must be
         // allowed to exist before the editor has a source to test.
         if (!tile.Enabled)
@@ -65,9 +67,9 @@ public sealed class SourceValidator
 
         if (tile.Port is < 1 or > 65535)
         {
-                issues.Add(new SourceValidationIssue(
-                    SourceValidationIssueCodes.PortInvalid,
-                    $"The source port '{tile.Port}' must be between 1 and 65535.",
+            issues.Add(new SourceValidationIssue(
+                SourceValidationIssueCodes.PortInvalid,
+                $"The source port '{tile.Port}' must be between 1 and 65535.",
                 new Dictionary<string, string> { ["port"] = tile.Port.ToString() }));
         }
 
@@ -157,7 +159,8 @@ public sealed class SourceValidator
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(path) || !Uri.TryCreate(path, UriKind.Absolute, out Uri? absolute))
+        // Unix treats a leading slash as an absolute file URI. It is a normal camera path here.
+        if (path.StartsWith('/') || !Uri.TryCreate(path, UriKind.Absolute, out Uri? absolute))
             return;
 
         if (absolute.Scheme is not ("rtsp" or "http"))

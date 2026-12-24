@@ -67,25 +67,61 @@ select:focus-visible {
 
 .app-shell {
   container: wall / inline-size;
-  width: min(100%, 1480px);
-  min-height: 100vh;
-  margin: 0 auto;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
-  border: 1px solid var(--wall-line);
   background: var(--wall-bg);
 }
 
 .topbar {
+  position: relative;
+  z-index: 20;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 48px;
-  padding: 6px 8px;
+  height: 50px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--wall-line);
   background: var(--wall-shell);
 }
 
+.auto-hide .toolbar-edge {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 8px;
+  z-index: 19;
+}
+
+.auto-hide .topbar {
+  position: absolute;
+  inset: 0 0 auto;
+  transform: translateY(-100%);
+  transition: transform 140ms ease 180ms;
+}
+
+.auto-hide .toolbar-edge:hover + .topbar,
+.auto-hide .topbar:is(:hover, :has(:focus-visible), .touch-open) {
+  transform: translateY(0);
+  transition-delay: 0s;
+}
+
+.auto-hide:has(.topbar:hover, .toolbar-edge:hover, .touch-open) .inspector {
+  top: 50px;
+}
+
+.app-shell.is-positioning :is(.inspector, .toolbar-edge, .toast),
+.app-shell.is-positioning.auto-hide .topbar {
+  visibility: hidden;
+}
+
 .brand {
+  flex: none;
+  max-width: 200px;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -127,7 +163,6 @@ select:focus-visible {
 
 .top-actions,
 .mode-switch,
-.workspace-actions,
 .form-actions {
   display: flex;
   align-items: center;
@@ -170,8 +205,7 @@ select:focus-visible {
 }
 
 .icon-button > [data-icon],
-.tile-edit-handle > [data-icon],
-.tile-action > [data-icon] {
+.tile-edit-handle > [data-icon] {
   display: grid;
   flex: 0 0 auto;
   place-items: center;
@@ -183,8 +217,7 @@ select:focus-visible {
   height: 17px;
 }
 
-.tile-edit-handle > [data-icon],
-.tile-action > [data-icon] {
+.tile-edit-handle > [data-icon] {
   width: 15px;
   height: 15px;
 }
@@ -216,6 +249,7 @@ select:focus-visible {
   background: var(--wall-accent);
 }
 
+.brand-mark svg,
 .icon-button svg {
   width: 17px;
   height: 17px;
@@ -254,141 +288,154 @@ select:focus-visible {
   line-height: 1.2;
   opacity: 0;
   pointer-events: none;
-  transform: translate(-50%, -3px);
+  translate: -50% 0;
+  transform: translateY(-3px);
   transition: opacity 120ms ease, transform 120ms ease;
   white-space: nowrap;
 }
 
+:is(.inspector-head, .form-actions, .access-summary, .top-actions) > .icon-button[data-tooltip]::after {
+  left: auto;
+  right: 0;
+  translate: none;
+}
+
+.source-actions .icon-button[data-tooltip]::after {
+  left: 0;
+  translate: none;
+}
+
+.form-actions .icon-button[data-tooltip]::after {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
 .icon-button[data-tooltip]:focus-visible::after {
   opacity: 1;
-  transform: translate(-50%, 0);
+  transform: none;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg {
     animation: icon-hover-soft 1.55s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-wall {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-wall {
     animation: none;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-wall .icon-grid {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-wall .icon-grid {
     animation: icon-grid-scan 1.8s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-edit {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-edit {
     animation: none;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-edit .icon-body {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-edit .icon-body {
     animation: icon-pencil 1.35s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-settings {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-settings {
     animation: icon-gear 1.65s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-plus {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-plus {
     animation: icon-plus 1.1s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-refresh {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-refresh {
     animation: icon-refresh 1.7s linear infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-close {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-close {
     animation: icon-close 1.2s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-trash {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-trash {
     animation: none;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-trash .icon-lid,
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-trash .icon-handle {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-trash .icon-lid,
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-trash .icon-handle {
     animation: icon-trash-lid 1.3s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-check {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-check {
     animation: icon-check 1.15s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-fullscreen {
-    animation: icon-fullscreen 1.3s ease-in-out infinite;
-  }
-
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg:is(.icon-layout-one, .icon-layout-two, .icon-layout-three, .icon-layout-focus, .icon-layout-two-plus-one, .icon-layout-custom) {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg:is(.icon-layout-one, .icon-layout-two, .icon-layout-three, .icon-layout-four, .icon-layout-focus, .icon-layout-two-plus-one, .icon-layout-custom) {
     animation: icon-layout 1.4s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-link {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-link {
     animation: none;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-link .icon-link-first {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-link .icon-link-first {
     animation: icon-link-first 1.35s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-link .icon-link-second {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-link .icon-link-second {
     animation: icon-link-second 1.35s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-save {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-save {
     animation: none;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-save .icon-detail {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-save .icon-detail {
     animation: icon-save-detail 1.3s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-move {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-move {
     animation: none;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-move .icon-arrows {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-move .icon-arrows {
     animation: icon-arrows 1.25s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-resize {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-resize {
     animation: none;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-resize .icon-corners {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-resize .icon-corners {
     animation: icon-resize-corners 1.25s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg:is(.icon-lock, .icon-unlock) {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg:is(.icon-lock, .icon-unlock) {
     animation: none;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg:is(.icon-lock, .icon-unlock) .icon-shackle {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg:is(.icon-lock, .icon-unlock) .icon-shackle {
     animation: icon-shackle 1.25s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg:is(.icon-upload, .icon-download) {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg:is(.icon-upload, .icon-download) {
     animation: none;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-upload .icon-arrow {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-upload .icon-arrow {
     animation: icon-arrow-up 1.25s ease-in-out infinite;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action):hover .icon-svg.icon-download .icon-arrow {
+  :is(.icon-button, .tile-edit-handle):hover .icon-svg.icon-download .icon-arrow {
     animation: icon-arrow-down 1.25s ease-in-out infinite;
   }
 
   .icon-button[data-tooltip]:hover::after {
     opacity: 1;
-    transform: translate(-50%, 0);
+    transform: none;
   }
 }
 
-:is(.icon-button, .tile-edit-handle, .tile-action):focus-visible .icon-svg {
+:is(.icon-button, .tile-edit-handle):focus-visible .icon-svg {
   animation: icon-focus 560ms cubic-bezier(0.2, 0.8, 0.2, 1) 1;
 }
 
-:is(.icon-button, .tile-edit-handle, .tile-action):active .icon-svg {
+:is(.icon-button, .tile-edit-handle):active .icon-svg {
   animation: icon-press 150ms ease-out 1;
 }
 
@@ -435,11 +482,6 @@ select:focus-visible {
 @keyframes icon-check {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.06); }
-}
-
-@keyframes icon-fullscreen {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.07); }
 }
 
 @keyframes icon-layout {
@@ -500,58 +542,40 @@ select:focus-visible {
 }
 
 .wall-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  min-height: calc(100vh - 49px);
+  position: relative;
+  flex: 1;
+  min-height: 0;
 }
 
-.workspace {
-  min-width: 0;
-  padding: 9px;
+.workspace,
+.wall-canvas {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
 }
 
-.workspace-head {
+.layout-strip,
+.layout-presets,
+.saved-layouts {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 34px;
-  margin-bottom: 7px;
-}
-
-.workspace-head h1 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-}
-
-.workspace-head p {
-  margin: 2px 0 0;
-  color: var(--wall-muted);
-  font-size: 11px;
+  gap: 5px;
 }
 
 .layout-strip {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  min-height: 40px;
-  margin-bottom: 7px;
-  padding: 4px 0 6px;
-  border-bottom: 1px solid var(--wall-line);
-}
-
-.layout-presets {
-  display: contents;
-}
-
-.saved-layouts {
-  display: flex;
+  flex: 1;
   min-width: 0;
-  max-width: min(42vw, 420px);
-  gap: 5px;
   overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wall-muted) transparent;
+}
+
+.layout-strip > * {
+  flex: none;
+}
+
+.layout-strip .icon-button::after {
+  display: none;
 }
 
 .saved-layout {
@@ -615,33 +639,15 @@ select:focus-visible {
   font-size: 11px;
 }
 
-.wall-canvas {
-  display: grid;
-  grid-auto-rows: minmax(180px, 1fr);
-  grid-template-columns: repeat(var(--wall-columns, 2), minmax(0, 1fr));
-  gap: var(--wall-gap, 5px);
-  min-height: calc(100vh - 126px);
-}
-
-.wall-canvas.is-freeform {
-  position: relative;
-  display: block;
-  height: max(480px, calc(100vh - 126px));
-  overflow: auto;
-}
-
-.wall-canvas.is-freeform .stream-tile {
-  position: absolute;
-  box-sizing: border-box;
-}
-
 .stream-tile {
-  position: relative;
+  container: video / inline-size;
+  position: absolute;
+  user-select: none;
   display: block;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border: var(--tile-border-width, 2px) solid var(--tile-border, var(--wall-accent));
+
   border-radius: 0;
   color: var(--wall-text);
   background: #11171b;
@@ -649,21 +655,35 @@ select:focus-visible {
   outline: 0;
 }
 
-.stream-tile[aria-selected="true"] {
-  box-shadow: inset 0 0 0 1px var(--wall-focus);
+/* Overlay the frame so that the outer tile and video have precisely the same ratio. */
+.stream-tile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 var(--tile-border-width) var(--tile-border);
 }
 
-.stream-tile.is-dragging {
-  border-color: var(--wall-focus);
-  box-shadow: inset 0 0 0 1px var(--wall-focus), 0 0 0 1px rgba(244, 189, 104, 0.35);
+.is-editing .stream-tile:is(:hover, [aria-selected="true"])::after,
+.stream-tile:focus-visible::after {
+  outline: 2px solid var(--wall-focus);
+  outline-offset: -2px;
 }
 
-.stream-tile:hover {
-  box-shadow: inset 0 0 0 1px var(--wall-focus);
+.stream-tile:fullscreen {
+  background: black;
 }
 
-.wall-canvas.is-editing .stream-tile {
-  cursor: default;
+.stream-tile:fullscreen .media-slot {
+  margin: auto;
+  width: min(100vw, 100vh * var(--ratio, 10000));
+  height: min(100vh, 100vw / var(--ratio, 0.0001));
+}
+
+.stream-tile:fullscreen .tile-edit-handle,
+.stream-tile:fullscreen::after {
+  display: none;
 }
 
 .media-slot,
@@ -686,43 +706,69 @@ select:focus-visible {
 .media-slot img,
 .media-slot canvas,
 .media-slot video {
-  object-fit: var(--tile-object-fit, contain);
+  object-fit: var(--tile-object-fit, fill);
+  transform-origin: top left;
+  transform: var(--crop, none);
+  pointer-events: none;
 }
 
-.tile-empty {
+.media-slot:not(.has-video) :is(img, canvas, video),
+.media-slot.has-video + .tile-status {
+  visibility: hidden;
+}
+
+.tile-status {
+  position: absolute;
+  inset: 0;
   display: grid;
-  max-width: 90%;
-  gap: 5px;
   place-items: center;
-  color: var(--wall-muted);
-  font-size: 12px;
+  padding: 8px;
   text-align: center;
+  color: #a5b4bc;
+  font-size: 12px;
+  letter-spacing: .06em;
+  overflow-wrap: anywhere;
+  pointer-events: none;
 }
 
-.tile-empty svg {
-  width: 24px;
-  height: 24px;
-  color: var(--tile-border, var(--wall-accent));
-  stroke: currentColor;
-  fill: none;
+@container video (max-width: 160px) {
+  .tile-status {
+    padding: 3px;
+    font-size: clamp(9px, 12cqi, 11px);
+    letter-spacing: normal;
+  }
 }
 
 .tile-title {
   position: absolute;
   z-index: 3;
   top: 0;
-  right: 0;
   left: 0;
+  max-width: 100%;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-height: 27px;
   padding: 4px 7px;
-  color: #101518;
+  color: var(--tile-title-color, #101518);
   background: var(--tile-title-background, var(--tile-border, var(--wall-accent)));
   font-size: 11px;
   font-weight: 700;
+}
+
+.tile-title.is-bar {
+  width: 100%;
+  min-height: 30px;
+  justify-content: center;
+  text-align: center;
+  font-size: 13px;
+}
+
+.is-editing .tile-title.is-bar {
+  padding-inline: 36px;
+}
+
+.tile-title.is-transparent {
+  color: white;
+  text-shadow: 0 1px 3px black, 0 0 3px black;
 }
 
 .tile-title span:first-child {
@@ -731,11 +777,11 @@ select:focus-visible {
   white-space: nowrap;
 }
 
-.tile-title small {
-  flex: 0 0 auto;
-  font-size: 10px;
-  font-weight: 700;
-  opacity: 0.82;
+.is-editing .stream-tile { touch-action: none; cursor: grab; }
+.is-editing .stream-tile:active { cursor: grabbing; }
+.is-editing .tile-title {
+  min-height: 30px;
+  padding-left: 36px;
 }
 
 .tile-edit-handle {
@@ -779,82 +825,98 @@ select:focus-visible {
   transform-origin: center;
 }
 
-.tile-status {
-  position: absolute;
-  z-index: 3;
-  right: 6px;
-  bottom: 6px;
-  left: 6px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  color: #dce6e8;
-  font-size: 10px;
-  pointer-events: none;
-  text-shadow: 0 1px 2px #000;
-}
-
-.tile-status strong {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-weight: 600;
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--wall-muted);
-  box-shadow: 0 0 0 3px rgba(154, 169, 174, 0.16);
-}
-
-.tile-status[data-state="streaming"] .status-dot {
-  background: var(--wall-good);
-  box-shadow: 0 0 0 3px rgba(87, 197, 139, 0.16);
-}
-
-.tile-status[data-state="error"] .status-dot,
-.tile-status[data-state="reconnecting"] .status-dot {
-  background: var(--wall-warn);
-  box-shadow: 0 0 0 3px rgba(240, 139, 100, 0.16);
-}
-
-.tile-action {
-  position: absolute;
-  z-index: 5;
-  top: 32px;
-  right: 6px;
-  display: grid;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  place-items: center;
-  border: 1px solid rgba(237, 243, 244, 0.55);
-  border-radius: 0;
-  color: var(--wall-text);
-  background: rgba(13, 17, 20, 0.72);
-}
-
-.tile-action svg {
-  width: 15px;
-  height: 15px;
-  stroke: currentColor;
-  fill: none;
-  display: block;
-  margin: 0;
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
 .inspector {
-  min-width: 0;
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 10;
+  width: min(348px, 100%);
   overflow: auto;
+  scroll-padding-block: 64px;
+  overscroll-behavior: contain;
   border-left: 1px solid var(--wall-line);
+  box-shadow: -6px 0 25px #0005;
   background: var(--wall-shell);
 }
+
+.inspector.on-left {
+  left: 0;
+  right: auto;
+  border-right: 1px solid var(--wall-line);
+  border-left: 0;
+  box-shadow: 6px 0 25px #0005;
+}
+
+.inspector-head,
+.form-actions {
+  position: sticky;
+  z-index: 4;
+  background: var(--wall-shell);
+}
+
+.inspector-head { top: 0; }
+.form-actions { bottom: 0; border-top: 1px solid var(--wall-line); }
+.tile-drag-handle { cursor: grab; }
+.tile-resize-handle { cursor: nwse-resize; }
+
+.snap-tray,
+.region-hint {
+  position: absolute;
+  z-index: 25;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border: 1px solid var(--wall-line);
+  background: var(--wall-shell);
+  box-shadow: 0 4px 18px #0008;
+}
+
+.snap-tray {
+  pointer-events: none;
+  max-width: calc(100% - 8px);
+}
+
+.snap-layout {
+  display: grid;
+  min-width: 0;
+  width: min(19vw, 92px);
+  height: 54px;
+  gap: 3px;
+}
+
+.snap-layout:has([data-rows="4"]) {
+  height: 84px;
+  gap: 2px;
+}
+
+.snap-zone { background: var(--wall-line); border: 1px solid var(--wall-muted); }
+.snap-zone.is-active { background: var(--wall-accent); }
+.stream-tile.snapped::after { box-shadow: inset 0 0 0 4px var(--wall-accent); }
+
+.region-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  touch-action: none;
+  cursor: crosshair;
+  outline: 2px solid var(--wall-accent);
+  outline-offset: -2px;
+}
+
+.region-box {
+  position: absolute;
+  border: 2px solid white;
+  box-shadow: 0 0 0 100vmax #0009;
+}
+
+.selecting-region .media-slot :is(video, img, canvas) { transform: none; object-fit: fill; }
+.selecting-region :is(.tile-title, .tile-edit-handle) { visibility: hidden; }
+.region-tools { display: flex; align-items: center; gap: 8px; }
+.region-hint { pointer-events: none; position: fixed; width: max-content; max-width: 95vw; font-size: 12px; }
+.region-hint .text-button { pointer-events: auto; flex: none; }
 
 .inspector-head {
   display: flex;
@@ -865,10 +927,15 @@ select:focus-visible {
   border-bottom: 1px solid var(--wall-line);
 }
 
+.inspector-head > div { min-width: 0; }
+
 .inspector-head h2 {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 
 .inspector-head p {
@@ -904,7 +971,7 @@ select:focus-visible {
   gap: 3px;
 }
 
-.field.full {
+.field-grid > .full {
   grid-column: 1 / -1;
 }
 
@@ -1203,6 +1270,8 @@ select:focus-visible {
 }
 
 .field input[type="checkbox"] {
+  flex: none;
+  margin: 0;
   width: 18px;
   height: 18px;
   accent-color: var(--wall-accent);
@@ -1245,6 +1314,7 @@ select:focus-visible {
 
 .test-result {
   min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--wall-muted);
   font-size: 11px;
 }
@@ -1263,11 +1333,95 @@ select:focus-visible {
 
 .check-row {
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: space-between;
   min-height: 30px;
   color: var(--wall-text);
   font-size: 12px;
+}
+
+.check-row label {
+  flex: 1;
+  cursor: pointer;
+}
+
+#wall-settings-form .inspector-section {
+  padding: 12px 14px;
+}
+
+#wall-settings-form .section-label {
+  margin-bottom: 9px;
+  font-size: 11px;
+  color: var(--wall-accent);
+}
+
+.wall-fields {
+  --label-width: 34%;
+  display: grid;
+  gap: 9px;
+}
+
+.wall-fields .field:not(.check-row, .override-reset) {
+  display: grid;
+  grid-template-columns: var(--label-width) minmax(0, 1fr);
+  gap: 0;
+  align-items: center;
+}
+
+.wall-fields label,
+.wall-grid label {
+  color: var(--wall-text);
+  font-size: 12px;
+}
+
+.wall-fields .override-reset {
+  margin: -5px 0 0 var(--label-width);
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+}
+
+.override-reset label {
+  color: var(--wall-muted);
+  cursor: pointer;
+  padding-block: 4px;
+}
+
+.wall-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.wall-colors { margin-top: 10px; }
+
+#wall-auto-hide {
+  appearance: none;
+  width: 34px;
+  height: 20px;
+  min-height: 0;
+  padding: 2px;
+  border-radius: 12px;
+  background: var(--wall-line);
+  cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .wall-fields .check-row label { padding-block: 14px; }
+  .override-reset label { padding-block: 10px; }
+}
+
+#wall-auto-hide::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--wall-text);
+}
+
+#wall-auto-hide:checked { background: var(--wall-accent); }
+#wall-auto-hide:checked::before { background: #101518; transform: translateX(14px); }
+
+@media (forced-colors: active) {
+  #wall-auto-hide { appearance: auto; }
+  #wall-auto-hide::before { display: none; }
 }
 
 .form-actions {
@@ -1276,6 +1430,7 @@ select:focus-visible {
 }
 
 .toast {
+  pointer-events: none;
   position: fixed;
   z-index: 40;
   right: 14px;
@@ -1337,86 +1492,18 @@ select:focus-visible {
   color: var(--wall-warn);
 }
 
-@container wall (max-width: 1040px) {
-  .wall-body {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .inspector {
-    grid-column: 1 / -1;
-    max-height: none;
-    border-top: 1px solid var(--wall-line);
-    border-left: 0;
-  }
-
-  .inspector-section {
-    display: inline-block;
-    width: 49.5%;
-    vertical-align: top;
-  }
-
-  .form-actions {
-    display: inline-flex;
-    width: 49.5%;
-    vertical-align: top;
-  }
+@container wall (max-width: 1020px) {
+  .layout-label, .brand-copy { display: none; }
 }
 
-@container wall (max-width: 620px) {
-  .topbar {
-    flex-wrap: wrap;
-  }
-
-  .top-actions {
-    width: 100%;
-    margin-left: 0;
-  }
-
-  .top-actions .icon-button {
-    flex: 1 1 0;
-  }
-
-  .saved-layouts {
-    max-width: 100%;
-    flex: 1 1 100%;
-    order: 20;
-  }
-
-  .preset-tools {
-    width: 100%;
-    margin-left: 0;
-  }
-
-  .preset-conflict {
-    flex: 1 1 auto;
-    justify-content: space-between;
-  }
-
-  .workspace {
-    padding: 8px;
-  }
-
-  .workspace-head {
-    align-items: flex-start;
-  }
-
-  .workspace-head h1 {
-    font-size: 15px;
-  }
-
-  .wall-canvas {
-    grid-auto-rows: minmax(150px, 1fr);
-  }
-
-  .wall-canvas.is-freeform {
-    height: max(420px, calc(100vh - 190px));
-  }
-
-  .inspector-section,
-  .form-actions {
-    display: block;
-    width: auto;
-  }
+@container wall (max-width: 700px) {
+  .brand { display: none; }
+  .topbar { padding: 0 3px; gap: 4px; }
+  .top-actions, .mode-switch { gap: 2px; }
+  .top-actions .icon-button { min-width: 30px; width: 30px; }
+  .top-actions { max-width: 100%; }
+  .layout-strip { scroll-snap-type: x proximity; }
+  .layout-strip button { scroll-snap-align: start; }
 }
 
 @media (pointer: coarse) {
@@ -1455,18 +1542,11 @@ select:focus-visible {
     display: none;
   }
 
-  .tile-action,
   .tile-edit-handle {
     width: 44px;
     height: 44px;
     border: 0;
     background: transparent;
-  }
-
-  .tile-action {
-    top: 25px;
-    right: -1px;
-    touch-action: manipulation;
   }
 
   .tile-drag-handle {
@@ -1479,7 +1559,6 @@ select:focus-visible {
     bottom: -5px;
   }
 
-  .tile-action::before,
   .tile-edit-handle::before {
     position: absolute;
     top: 50%;
@@ -1490,13 +1569,6 @@ select:focus-visible {
     transform: translate(-50%, -50%);
   }
 
-  .tile-action::before {
-    width: 30px;
-    height: 30px;
-    border: 1px solid rgba(237, 243, 244, 0.55);
-    background: rgba(13, 17, 20, 0.72);
-  }
-
   .tile-edit-handle::before {
     width: 27px;
     height: 27px;
@@ -1504,7 +1576,6 @@ select:focus-visible {
     background: rgba(13, 17, 20, 0.82);
   }
 
-  .tile-action > [data-icon],
   .tile-edit-handle > [data-icon] {
     position: relative;
     z-index: 1;
@@ -1512,11 +1583,12 @@ select:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .auto-hide .topbar { transition: none; }
   .icon-button[data-tooltip]::after {
     transition: none;
   }
 
-  :is(.icon-button, .tile-edit-handle, .tile-action) .icon-svg {
+  :is(.icon-button, .tile-edit-handle) .icon-svg {
     animation: none !important;
   }
 }

@@ -144,8 +144,10 @@ app.MapPost("/api/walls/{wallId}/session/editor", UnlockEditorAsync);
 app.MapDelete("/api/walls/{wallId}/session/editor", LockEditorAsync);
 app.MapPut("/api/walls/{wallId}/access", UpdateAccessAsync);
 app.MapPut("/api/walls/{wallId}", UpdateWallAsync);
+app.MapPatch("/api/walls/{wallId}/presentation", UpdatePresentationAsync);
 app.MapPost("/api/walls/{wallId}/tiles", AddTileAsync);
 app.MapPut("/api/walls/{wallId}/tiles/{tileId}", UpdateTileAsync);
+app.MapPatch("/api/walls/{wallId}/tiles/{tileId}", EditTileAsync);
 app.MapPut("/api/walls/{wallId}/tiles/{tileId}/placement", UpdateTilePlacementAsync);
 app.MapPut("/api/walls/{wallId}/tiles/{tileId}/geometry", UpdateTileGeometryAsync);
 app.MapDelete("/api/walls/{wallId}/tiles/{tileId}", DeleteTileAsync);
@@ -367,6 +369,17 @@ static async Task<IResult> UpdateAccessAsync(string wallId, AccessUpdateRequest 
     });
 }
 
+static async Task<IResult> UpdatePresentationAsync(string wallId, WallPresentationRequest edit,
+    WallStore store, EditorAccessService access, HttpContext context, CancellationToken token)
+{
+    IResult? denied = await RequireEditorAsync(wallId, context, store, access, token).ConfigureAwait(false);
+    if (denied != null)
+        return denied;
+
+    WallConfig? wall = await store.UpdatePresentationAsync(wallId, edit, token).ConfigureAwait(false);
+    return wall == null ? Results.NotFound() : Results.Ok(WallMapper.ToResponse(wall));
+}
+
 static async Task<IResult> UpdateWallAsync(string wallId, WallConfig incoming, WallStore store,
     EditorAccessService access, SourceValidator validator, HttpContext context, CancellationToken token)
 {
@@ -375,6 +388,13 @@ static async Task<IResult> UpdateWallAsync(string wallId, WallConfig incoming, W
         return denied;
 
     incoming.Id = wallId;
+    if (incoming.Tiles == null || incoming.Tiles.Any(tile => tile == null) ||
+        incoming.Presets?.Any(preset => preset == null) == true)
+        return Results.BadRequest(new { code = ApiErrorCodes.InvalidWall, error = "Invalid camera or layout list." });
+    var tileIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    if (incoming.Tiles.Any(tile => !string.IsNullOrWhiteSpace(tile.Id) && !tileIds.Add(tile.Id.Trim())))
+        return Results.BadRequest(new { code = ApiErrorCodes.DuplicateTile, error = "Every video needs a unique ID." });
+
     SourceValidationResult validation = await validator.ValidateWallAsync(incoming, token).ConfigureAwait(false);
     if (!validation.IsValid)
         return ValidationFailure(validation);
@@ -395,8 +415,15 @@ static async Task<IResult> AddTileAsync(string wallId, VideoTileConfig tile, Wal
     if (!validation.IsValid)
         return ValidationFailure(validation);
 
-    VideoTileConfig? added = await store.AddTileAsync(wallId, tile, token).ConfigureAwait(false);
-    return added == null ? Results.NotFound() : Results.Ok(added with { Password = string.Empty });
+    try
+    {
+        VideoTileConfig? added = await store.AddTileAsync(wallId, tile, token).ConfigureAwait(false);
+        return added == null ? Results.NotFound() : Results.Ok(added with { Password = string.Empty });
+    }
+    catch (WallConflictException ex)
+    {
+        return Results.Conflict(new { code = ex.Code, error = ex.Message });
+    }
 }
 
 static async Task<IResult> UpdateTileAsync(string wallId, string tileId, VideoTileConfig tile,
@@ -411,11 +438,38 @@ static async Task<IResult> UpdateTileAsync(string wallId, string tileId, VideoTi
     if (!validation.IsValid)
         return ValidationFailure(validation);
 
-    VideoTileConfig? updated = await store.UpdateTileAsync(wallId, tileId, tile, token)
+    VideoTileConfig? updated = await store.UpdateTileAsync(wallId, tileId, _ => tile, token)
         .ConfigureAwait(false);
     return updated == null
         ? Results.NotFound()
         : Results.Ok(updated with { Password = string.Empty });
+}
+
+static async Task<IResult> EditTileAsync(string wallId, string tileId, TileEditRequest edit,
+    WallStore store, EditorAccessService access, SourceValidator validator, HttpContext context,
+    CancellationToken token)
+{
+    IResult? denied = await RequireEditorAsync(wallId, context, store, access, token).ConfigureAwait(false);
+    if (denied != null)
+        return denied;
+
+    if (edit.Source != null)
+    {
+        SourceValidationResult validation = await validator.ValidateAsync(edit.Source, token).ConfigureAwait(false);
+        if (!validation.IsValid)
+            return ValidationFailure(validation);
+    }
+
+    try
+    {
+        VideoTileConfig? updated = await store.UpdateTileAsync(wallId, tileId, edit.ApplyTo, token)
+            .ConfigureAwait(false);
+        return updated == null ? Results.NotFound() : Results.NoContent();
+    }
+    catch (WallConflictException ex)
+    {
+        return Results.Conflict(new { code = ex.Code, error = ex.Message });
+    }
 }
 
 static async Task<IResult> UpdateTilePlacementAsync(string wallId, string tileId,
@@ -459,27 +513,28 @@ static async Task<IResult> DeleteTileAsync(string wallId, string tileId, WallSto
     return deleted ? Results.NoContent() : Results.NotFound();
 }
 
-static async Task<IResult> GetWallStatusAsync(string wallId, WallStore store, StreamRegistry registry,
-    StreamWallOptions options, CancellationToken token)
+static async Task<IResult> GetWallStatusAsync(string wallId, WallStore store, StreamRegistry registry, StreamWallOptions options,
+    EditorAccessService access, HttpContext context, Guid? since, CancellationToken token)
 {
     WallConfig? wall = await store.GetAsync(wallId, token).ConfigureAwait(false);
     if (wall == null)
         return Results.NotFound();
 
     IEnumerable<TileStatusResponse> statuses = wall.Tiles.Select(tile => registry.GetStatus(tile.Id, tile));
-    return Results.Ok(options.ReadOnly
-        ? statuses.Select(status => new TileStatusResponse
-        {
-            TileId = status.TileId,
-            State = status.State,
-            ViewerCount = status.ViewerCount,
-            FrameCount = status.FrameCount,
-            LastFrameAt = status.LastFrameAt,
-            DetectedCodec = status.DetectedCodec,
-            DetectedTransport = status.DetectedTransport,
-            BrowserOutput = status.BrowserOutput
-        })
-        : statuses);
+    if (options.ReadOnly)
+        statuses = statuses.Select(status => new TileStatusResponse { TileId = status.TileId, State = status.State, ViewerCount = status.ViewerCount, FrameCount = status.FrameCount, LastFrameAt = status.LastFrameAt, DetectedCodec = status.DetectedCodec, DetectedTransport = status.DetectedTransport, BrowserOutput = status.BrowserOutput }).ToArray().Select(status => status);
+    // Keep the original status array for API clients. Browsers can request a wall
+    // snapshot only when their displayed revision has actually changed.
+    if (!since.HasValue)
+        return Results.Ok(statuses);
+
+    return Results.Ok(new
+    {
+        statuses,
+        editor = access.IsEditor(context, wall),
+        editorProtectionEnabled = wall.HasEditorPin,
+        wall = since == wall.Revision ? null : WallMapper.ToResponse(wall, includeSourceDetails: !options.ReadOnly)
+    });
 }
 
 static async Task<IResult> GetStreamCapabilitiesAsync(
@@ -562,7 +617,7 @@ static async Task<IResult> GetStreamCapabilitiesAsync(
     });
 }
 
-static async Task<IResult> GetDiagnosticsAsync(StreamRegistry registry)
+static IResult GetDiagnosticsAsync(StreamRegistry registry)
 {
     return Results.Ok(registry.GetDiagnostics());
 }
@@ -616,17 +671,16 @@ static async Task<IResult> SavePresetAsync(string wallId, SavePresetRequest requ
             error = "A preset name is required."
         });
 
-    LayoutPresetConfig? preset = await store.SavePresetAsync(wallId, request.Name, token)
-        .ConfigureAwait(false);
-    return preset == null
-        ? Results.NotFound()
-        : Results.Ok(new LayoutPresetResponse
-        {
-            Id = preset.Id,
-            Name = preset.Name,
-            GridColumns = preset.GridColumns,
-            GridRows = preset.GridRows
-        });
+    try
+    {
+        LayoutPresetConfig? preset = await store.SavePresetAsync(wallId, request.Name, token)
+            .ConfigureAwait(false);
+        return preset == null ? Results.NotFound() : Results.Ok(WallMapper.ToResponse(preset));
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { code = "presetLimit", error = exception.Message });
+    }
 }
 
 static async Task<IResult> ApplyPresetAsync(string wallId, string presetId, WallStore store,
@@ -708,8 +762,8 @@ static async Task<IResult> TestTileAsync(string wallId, string tileId, SourceTes
     if (request?.Tile is { } draftTile)
     {
         draftTile.Id = savedTile.Id;
-        if (string.IsNullOrEmpty(draftTile.Password))
-            draftTile.Password = savedTile.Password;
+        draftTile.NormalizeSourceUrl();
+        draftTile.KeepOmittedSourceValues(savedTile);
         tile = draftTile;
     }
 
@@ -717,6 +771,7 @@ static async Task<IResult> TestTileAsync(string wallId, string tileId, SourceTes
     if (!validation.Success)
         return Results.Ok(validation);
 
+    tile.Normalize();
     StreamRegistry.StreamLease lease;
     try
     {
@@ -742,7 +797,7 @@ static async Task<IResult> TestTileAsync(string wallId, string tileId, SourceTes
 }
 
 static async Task HandleMjpegAsync(HttpContext context, string wallId, string tileId,
-    WallStore store, StreamRegistry registry, SourceValidator validator, StreamWallOptions options)
+    WallStore store, StreamRegistry registry, SourceValidator validator)
 {
     CancellationToken token = context.RequestAborted;
     VideoTileConfig? tile = await FindTileAsync(wallId, tileId, store, token).ConfigureAwait(false);
@@ -755,7 +810,7 @@ static async Task HandleMjpegAsync(HttpContext context, string wallId, string ti
     if (!tile.HasSource)
     {
         await WriteSourceErrorAsync(context, ApiErrorCodes.SourceNotConfigured,
-            "The selected tile is not configured.", token, readOnly: options.ReadOnly)
+            "The selected tile is not configured.", token)
             .ConfigureAwait(false);
         return;
     }
@@ -764,7 +819,7 @@ static async Task HandleMjpegAsync(HttpContext context, string wallId, string ti
     if (!validation.IsValid)
     {
         await WriteSourceErrorAsync(context, ApiErrorCodes.SourceValidation,
-            string.Join(" ", validation.Errors), token, validation.Issues, options.ReadOnly)
+            string.Join(" ", validation.Errors), token, validation.Issues)
             .ConfigureAwait(false);
         return;
     }
@@ -814,7 +869,7 @@ static async Task HandleMjpegAsync(HttpContext context, string wallId, string ti
 }
 
 static async Task HandleWebSocketAsync(HttpContext context, string wallId, string tileId,
-    WallStore store, StreamRegistry registry, SourceValidator validator, StreamWallOptions options)
+    WallStore store, StreamRegistry registry, SourceValidator validator)
 {
     if (!context.WebSockets.IsWebSocketRequest)
     {
@@ -834,7 +889,7 @@ static async Task HandleWebSocketAsync(HttpContext context, string wallId, strin
     if (!tile.HasSource)
     {
         await WriteSourceErrorAsync(context, ApiErrorCodes.SourceNotConfigured,
-            "The selected tile is not configured.", token, readOnly: options.ReadOnly)
+            "The selected tile is not configured.", token)
             .ConfigureAwait(false);
         return;
     }
@@ -843,7 +898,7 @@ static async Task HandleWebSocketAsync(HttpContext context, string wallId, strin
     if (!validation.IsValid)
     {
         await WriteSourceErrorAsync(context, ApiErrorCodes.SourceValidation,
-            string.Join(" ", validation.Errors), token, validation.Issues, options.ReadOnly)
+            string.Join(" ", validation.Errors), token, validation.Issues)
             .ConfigureAwait(false);
         return;
     }
@@ -863,6 +918,12 @@ static async Task HandleWebSocketAsync(HttpContext context, string wallId, strin
     await using FrameSubscription subscription = activeLease.Session.Subscribe();
     using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
 
+    using var connection = CancellationTokenSource.CreateLinkedTokenSource(token);
+    token = connection.Token;
+    // A client may close while the camera is offline and there is nothing to send.
+    Task receive = WatchForCloseAsync(socket, connection);
+    long lastSequence = 0;
+    var header = new byte[9];
     BrowserMediaKind? configuredKind = null;
     string? configuredCodec = null;
 
@@ -873,8 +934,15 @@ static async Task HandleWebSocketAsync(HttpContext context, string wallId, strin
             if (socket.State != WebSocketState.Open)
                 break;
 
-            if (frame.Kind != configuredKind ||
-                !string.Equals(frame.Codec, configuredCodec, StringComparison.Ordinal))
+            bool changed = frame.Kind != configuredKind ||
+                !string.Equals(frame.Codec, configuredCodec, StringComparison.Ordinal);
+            // After joining or dropping frames from the bounded channel, wait for an
+            // independently decodable frame instead of sending a broken delta chain.
+            if (!frame.KeyFrame && (changed || frame.Sequence != lastSequence + 1))
+                continue;
+
+            lastSequence = frame.Sequence;
+            if (changed)
             {
                 configuredKind = frame.Kind;
                 configuredCodec = frame.Codec;
@@ -898,8 +966,12 @@ static async Task HandleWebSocketAsync(HttpContext context, string wallId, strin
 
             if (frame.Kind is BrowserMediaKind.H264 or BrowserMediaKind.H265)
             {
-                byte[] packet = BrowserPublisher.CreateWebSocketPacket(frame);
-                await socket.SendAsync(packet, WebSocketMessageType.Binary, true, token)
+                // Two fragments form one browser message without copying the full
+                // compressed frame into a separate packet for each viewer.
+                BrowserPublisher.WriteWebSocketHeader(frame, header);
+                await socket.SendAsync(header, WebSocketMessageType.Binary, false, token)
+                    .ConfigureAwait(false);
+                await socket.SendAsync(frame.Data, WebSocketMessageType.Binary, true, token)
                     .ConfigureAwait(false);
             }
             else if (frame.Kind == BrowserMediaKind.Mjpeg)
@@ -914,6 +986,45 @@ static async Task HandleWebSocketAsync(HttpContext context, string wallId, strin
     }
     catch (WebSocketException)
     {
+    }
+    finally
+    {
+        connection.Cancel();
+        await receive.ConfigureAwait(false);
+        if (socket.State == WebSocketState.CloseReceived)
+        {
+            try
+            {
+                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, context.RequestAborted)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { }
+            catch (WebSocketException) { }
+        }
+    }
+}
+
+static async Task WatchForCloseAsync(WebSocket socket, CancellationTokenSource connection)
+{
+    try
+    {
+        var buffer = new byte[256];
+        while (socket.State == WebSocketState.Open)
+        {
+            var result = await socket.ReceiveAsync(buffer.AsMemory(), connection.Token).ConfigureAwait(false);
+            if (result.MessageType == WebSocketMessageType.Close)
+                break;
+        }
+    }
+    catch (OperationCanceledException) when (connection.IsCancellationRequested)
+    {
+    }
+    catch (WebSocketException)
+    {
+    }
+    finally
+    {
+        connection.Cancel();
     }
 }
 
@@ -933,11 +1044,12 @@ static Task WriteAsciiAsync(Stream stream, string value, CancellationToken token
 static async Task WriteSourceErrorAsync(HttpContext context, string code, string message,
     CancellationToken token, IReadOnlyList<SourceValidationIssue>? issues = null, bool readOnly = false)
 {
+    readOnly = readOnly || context.RequestServices.GetRequiredService<StreamWallOptions>().ReadOnly;
     context.Response.StatusCode = StatusCodes.Status400BadRequest;
     await context.Response.WriteAsJsonAsync(new
     {
         code,
-        error = "Source validation failed.",
+        error = readOnly ? "This stream is unavailable." : "Source validation failed.",
         errors = readOnly ? Array.Empty<string>() : new[] { message },
         issues = readOnly ? Array.Empty<SourceValidationIssue>() : issues ?? Array.Empty<SourceValidationIssue>()
     }, cancellationToken: token).ConfigureAwait(false);

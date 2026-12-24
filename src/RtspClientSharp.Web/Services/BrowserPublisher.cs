@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using RtspClientSharp.RawFrames;
 using RtspClientSharp.RawFrames.Video;
@@ -92,18 +93,10 @@ public static class BrowserPublisher
         }
     }
 
-    public static byte[] CreateWebSocketPacket(PublishedFrame frame)
+    public static void WriteWebSocketHeader(PublishedFrame frame, Span<byte> header)
     {
-        byte[] packet = new byte[9 + frame.Data.Length];
-        packet[0] = frame.KeyFrame ? (byte)1 : (byte)0;
-        Buffer.BlockCopy(BitConverter.GetBytes(frame.Sequence * 33333L), 0, packet, 1, 8);
-        Buffer.BlockCopy(frame.Data, 0, packet, 9, frame.Data.Length);
-        return packet;
-    }
-
-    public static byte[] CreateH264WebSocketPacket(PublishedFrame frame)
-    {
-        return CreateWebSocketPacket(frame);
+        header[0] = frame.KeyFrame ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteInt64LittleEndian(header[1..], (frame.CapturedAt - DateTimeOffset.UnixEpoch).Ticks / 10);
     }
 
     public static string GetH264CodecString(ArraySegment<byte> spsPps)
@@ -142,7 +135,7 @@ public static class BrowserPublisher
             _ => string.Empty
         };
 
-        return $"hvc1.{profileSpace}{profile.ProfileIdc}.{FormatHex(profile.CompatibilityFlags)}.{(profile.TierFlag ? "H" : "L")}{profile.LevelIdc}.{FormatConstraintFlags(profile.ConstraintFlags)}";
+        return $"hvc1.{profileSpace}{profile.ProfileIdc}.{FormatCompatibilityFlags(profile.CompatibilityFlags)}.{(profile.TierFlag ? "H" : "L")}{profile.LevelIdc}.{FormatConstraintFlags(profile.ConstraintFlags)}";
     }
 
     private static bool TryReadH265ProfileTierLevel(ArraySegment<byte> parameters, out H265ProfileTierLevel profile)
@@ -153,9 +146,8 @@ public static class BrowserPublisher
             return false;
 
         var reader = new BitReader(rbsp);
-        if (!reader.TrySkip(4) ||
-            !reader.TryRead(3, out ulong maxSubLayersMinus1) ||
-            !reader.TrySkip(1) ||
+        // The codec string uses the general profile, tier and level only.
+        if (!reader.TrySkip(8) ||
             !reader.TryRead(2, out ulong profileSpace) ||
             !reader.TryRead(1, out ulong tierFlag) ||
             !reader.TryRead(5, out ulong profileIdc) ||
@@ -163,34 +155,6 @@ public static class BrowserPublisher
             !reader.TryRead(48, out ulong constraintFlags) ||
             !reader.TryRead(8, out ulong levelIdc))
             return false;
-
-        int maxSubLayers = (int)maxSubLayersMinus1;
-        bool[] subLayerProfilePresent = new bool[maxSubLayers];
-        bool[] subLayerLevelPresent = new bool[maxSubLayers];
-        for (int index = 0; index < maxSubLayers; index++)
-        {
-            if (!reader.TryRead(1, out ulong profilePresent) ||
-                !reader.TryRead(1, out ulong levelPresent))
-                return false;
-
-            subLayerProfilePresent[index] = profilePresent != 0;
-            subLayerLevelPresent[index] = levelPresent != 0;
-        }
-
-        for (int index = maxSubLayers; index < 8; index++)
-        {
-            if (!reader.TrySkip(2))
-                return false;
-        }
-
-        for (int index = 0; index < maxSubLayers; index++)
-        {
-            if (subLayerProfilePresent[index] && !reader.TrySkip(2 + 1 + 5 + 32 + 48))
-                return false;
-
-            if (subLayerLevelPresent[index] && !reader.TrySkip(8))
-                return false;
-        }
 
         profile = new H265ProfileTierLevel(
             (int)profileSpace,
@@ -278,9 +242,16 @@ public static class BrowserPublisher
         return false;
     }
 
-    private static string FormatHex(ulong value)
+    private static string FormatCompatibilityFlags(ulong value)
     {
-        return value.ToString("X", CultureInfo.InvariantCulture);
+        // The SPS writes flag 0 first (MSB), the HEVC codec string numbers it from the LSB.
+        uint flags = 0;
+        for (int i = 0; i < 32; i++)
+        {
+            flags = (flags << 1) | ((uint)value & 1);
+            value >>= 1;
+        }
+        return flags.ToString("X", CultureInfo.InvariantCulture);
     }
 
     private static string FormatConstraintFlags(ulong value)

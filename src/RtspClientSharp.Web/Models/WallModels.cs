@@ -32,8 +32,24 @@ public enum AspectMode
     RespectSource,
     Contain,
     Cover,
-    Stretch
+    Stretch,
+    FourByThree,
+    SixteenByNine
 }
+
+// Fractions of the uncropped source, independent of its resolution and wall size.
+public sealed record VideoRegion(double X, double Y, double Width, double Height)
+{
+    public VideoRegion? Normalize()
+    {
+        if (Width <= 0 || Height <= 0 || X < 0 || Y < 0 || X >= 1 || Y >= 1)
+            return null;
+
+        return this with { Width = Math.Min(Width, 1 - X), Height = Math.Min(Height, 1 - Y) };
+    }
+}
+
+public enum TitleDisplayMode { Small, Bar, None }
 
 public enum TitleBackgroundMode
 {
@@ -51,10 +67,14 @@ public enum TileSizeUnit
 public sealed class WallConfig
 {
     public string Id { get; set; } = "default";
+    public Guid Revision { get; set; }
     public string Name { get; set; } = "Warehouse overview";
     public string LayoutPreset { get; set; } = "2x2";
     public int GridColumns { get; set; } = 2;
     public int GridRows { get; set; } = 2;
+    public bool AutoHideToolbar { get; set; }
+    public TitleDisplayMode TitleDisplay { get; set; }
+    public AspectMode Aspect { get; set; } = AspectMode.RespectSource;
     public int TileGap { get; set; } = 5;
     public string BackgroundColor { get; set; } = "#0d1114";
     public string ForegroundColor { get; set; } = "#edf3f4";
@@ -118,10 +138,54 @@ public sealed class WallConfig
     }
 }
 
+// A presentation edit never replaces the saved camera list, credentials or presets.
+public sealed class WallPresentationRequest
+{
+    public string? Name { get; init; }
+    public string? Locale { get; init; }
+    public bool? AutoHideToolbar { get; init; }
+    public TitleDisplayMode? TitleDisplay { get; init; }
+    public bool ResetTitleOverrides { get; init; }
+    public AspectMode? Aspect { get; init; }
+    public bool ResetAspectOverrides { get; init; }
+    public int? TileGap { get; init; }
+    public string? BackgroundColor { get; init; }
+    public string? ForegroundColor { get; init; }
+    public string? PanelColor { get; init; }
+    public string? AccentColor { get; init; }
+    public LayoutPresetConfig? Layout { get; init; }
+
+    public void ApplyTo(WallConfig wall)
+    {
+        wall.Name = Name ?? wall.Name;
+        wall.Locale = Locale ?? wall.Locale;
+        wall.AutoHideToolbar = AutoHideToolbar ?? wall.AutoHideToolbar;
+        wall.TitleDisplay = TitleDisplay ?? wall.TitleDisplay;
+        if (ResetTitleOverrides)
+        {
+            foreach (var tile in wall.Tiles)
+                tile.UseWallTitle = true;
+        }
+        wall.Aspect = Aspect ?? wall.Aspect;
+        if (ResetAspectOverrides)
+        {
+            foreach (var tile in wall.Tiles)
+                tile.UseWallAspect = true;
+        }
+        wall.TileGap = TileGap ?? wall.TileGap;
+        wall.BackgroundColor = BackgroundColor ?? wall.BackgroundColor;
+        wall.ForegroundColor = ForegroundColor ?? wall.ForegroundColor;
+        wall.PanelColor = PanelColor ?? wall.PanelColor;
+        wall.AccentColor = AccentColor ?? wall.AccentColor;
+        Layout?.ApplyTo(wall);
+    }
+}
+
 public sealed class LayoutPresetConfig
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "Layout";
+    public string LayoutPreset { get; set; } = "custom";
     public int GridColumns { get; set; } = 2;
     public int GridRows { get; set; } = 2;
     public List<LayoutTilePlacement> Placements { get; set; } = new();
@@ -131,6 +195,7 @@ public sealed class LayoutPresetConfig
         var preset = new LayoutPresetConfig
         {
             Name = name,
+            LayoutPreset = wall.LayoutPreset,
             GridColumns = wall.GridColumns,
             GridRows = wall.GridRows,
             Placements = wall.Tiles.Select(tile => new LayoutTilePlacement
@@ -139,30 +204,67 @@ public sealed class LayoutPresetConfig
                 Column = tile.Column,
                 Row = tile.Row,
                 ColumnSpan = tile.ColumnSpan,
-                RowSpan = tile.RowSpan
+                RowSpan = tile.RowSpan,
+                Geometry = wall.LayoutPreset == "freeform"
+                    ? new LayoutGeometry(tile.SizeUnit, tile.X, tile.Y, tile.Width, tile.Height)
+                    : null
             }).ToList()
         };
         preset.Normalize(wall.Tiles);
         return preset;
     }
 
+    public void ApplyTo(WallConfig wall)
+    {
+        Normalize(wall.Tiles);
+        wall.LayoutPreset = LayoutPreset;
+        wall.GridColumns = GridColumns;
+        wall.GridRows = GridRows;
+        foreach (VideoTileConfig tile in wall.Tiles)
+        {
+            LayoutTilePlacement? placement = Placements.FirstOrDefault(item =>
+                string.Equals(item.TileId, tile.Id, StringComparison.OrdinalIgnoreCase));
+            if (placement == null)
+                continue;
+
+            tile.Column = placement.Column;
+            tile.Row = placement.Row;
+            tile.ColumnSpan = placement.ColumnSpan;
+            tile.RowSpan = placement.RowSpan;
+            if (LayoutPreset == "freeform" && placement.Geometry is { } geometry)
+            {
+                tile.SizeUnit = geometry.SizeUnit;
+                tile.X = geometry.X;
+                tile.Y = geometry.Y;
+                tile.Width = geometry.Width;
+                tile.Height = geometry.Height;
+            }
+        }
+    }
+
     public void Normalize(IReadOnlyCollection<VideoTileConfig>? tiles = null)
     {
         Id = string.IsNullOrWhiteSpace(Id) ? Guid.NewGuid().ToString("N") : Id.Trim();
         Name = string.IsNullOrWhiteSpace(Name) ? "Layout" : Name.Trim();
+        if (LayoutPreset is not ("freeform" or "1x1" or "2x2" or "3x3" or "4x4" or "focus" or "twoPlusOne"))
+            LayoutPreset = "custom";
         if (Name.Length > 64)
             Name = Name[..64];
         GridColumns = Math.Clamp(GridColumns, 1, 12);
         GridRows = Math.Clamp(GridRows, 1, 12);
         Placements ??= new List<LayoutTilePlacement>();
 
+        Placements.RemoveAll(p => p is null);
         foreach (LayoutTilePlacement placement in Placements)
             placement.Normalize(GridColumns, GridRows);
     }
 }
 
+public sealed record LayoutGeometry(TileSizeUnit SizeUnit, double? X, double? Y, double? Width, double? Height);
+
 public sealed class LayoutTilePlacement
 {
+    public LayoutGeometry? Geometry { get; set; }
     public string TileId { get; set; } = string.Empty;
     public int Column { get; set; }
     public int Row { get; set; }
@@ -182,9 +284,15 @@ public sealed class LayoutTilePlacement
 public sealed record VideoTileConfig
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    // An opaque marker lets viewers notice a changed password or decoder parameters
+    // without sending those values to the browser. Legacy sources start at Guid.Empty.
+    public Guid SourceRevision { get; set; }
     public bool Enabled { get; set; } = true;
     public string Title { get; set; } = "Video";
     public bool ShowTitle { get; set; } = true;
+    public bool TitleBar { get; set; }
+    public bool? UseWallTitle { get; set; }
+    public bool? UseWallAspect { get; set; }
     public SourceProtocol Protocol { get; set; } = SourceProtocol.Rtsp;
     public string Host { get; set; } = string.Empty;
     public int Port { get; set; } = 554;
@@ -194,8 +302,9 @@ public sealed record VideoTileConfig
     public string CredentialReference { get; set; } = string.Empty;
     public StreamTransport Transport { get; set; } = StreamTransport.Auto;
     public StreamCodec Codec { get; set; } = StreamCodec.Auto;
-    public string H264SpsPpsBase64 { get; set; } = string.Empty;
-    public string H265VpsSpsPpsBase64 { get; set; } = string.Empty;
+    // Omitted in browser responses. Null keeps the stored parameters, an empty string clears them.
+    public string? H264SpsPpsBase64 { get; set; }
+    public string? H265VpsSpsPpsBase64 { get; set; }
     public int Column { get; set; }
     public int Row { get; set; }
     public int ColumnSpan { get; set; } = 1;
@@ -205,6 +314,8 @@ public sealed record VideoTileConfig
     public double? Y { get; set; }
     public double? Width { get; set; }
     public double? Height { get; set; }
+    public VideoRegion? Region { get; set; }
+    public double Zoom { get; set; } = 1;
     public AspectMode Aspect { get; set; } = AspectMode.RespectSource;
     public int BorderWidth { get; set; } = 2;
     public string BorderColor { get; set; } = "#e7a346";
@@ -226,18 +337,87 @@ public sealed record VideoTileConfig
         };
     }
 
+    public void KeepOmittedSourceValues(VideoTileConfig saved)
+    {
+        H264SpsPpsBase64 ??= saved.H264SpsPpsBase64;
+        H265VpsSpsPpsBase64 ??= saved.H265VpsSpsPpsBase64;
+        if (string.IsNullOrEmpty(Password) && Protocol == saved.Protocol &&
+            string.Equals(Host?.Trim(), saved.Host, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(Username?.Trim(), saved.Username, StringComparison.Ordinal))
+            Password = saved.Password;
+
+        bool unchanged = Enabled == saved.Enabled && Protocol == saved.Protocol &&
+            Host == saved.Host && Port == saved.Port && Path == saved.Path &&
+            Username == saved.Username && Password == saved.Password &&
+            CredentialReference == saved.CredentialReference && Codec == saved.Codec &&
+            Transport == saved.Transport && H264SpsPpsBase64 == saved.H264SpsPpsBase64 &&
+            H265VpsSpsPpsBase64 == saved.H265VpsSpsPpsBase64;
+        SourceRevision = unchanged ? saved.SourceRevision : Guid.NewGuid();
+    }
+
+    // Accept a pasted URL in either source field. Extract user info before mapping a
+    // response or writing the config, so passwords take the same path as form input.
+    public bool NormalizeSourceUrl()
+    {
+        if (Protocol != SourceProtocol.Rtsp)
+            return false;
+
+        if (!TryStreamUri(Host, out Uri? uri) && !TryStreamUri(Path, out uri))
+            return false;
+
+        string originalHost = Host;
+        string originalPath = Path;
+        Host = uri.DnsSafeHost;
+        Port = uri.Port > 0 ? uri.Port : uri.Scheme == "http" ? 80 : 554;
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            string[] parts = uri.UserInfo.Split(':', 2);
+            Username = Uri.UnescapeDataString(parts[0]);
+            if (parts.Length == 2 && string.IsNullOrEmpty(Password))
+                Password = Uri.UnescapeDataString(parts[1]);
+        }
+
+        Path = uri.Scheme == "http"
+            ? new UriBuilder(uri) { UserName = "", Password = "" }.Uri.AbsoluteUri
+            : uri.PathAndQuery;
+        return Host != originalHost || Path != originalPath;
+    }
+
+    private static bool TryStreamUri(string? value, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Uri? uri)
+    {
+        return Uri.TryCreate(value?.Trim(), UriKind.Absolute, out uri) &&
+            uri.Scheme is "rtsp" or "http" && !string.IsNullOrEmpty(uri.Host);
+    }
+
+    public Uri GetRtspUri()
+    {
+        if (TryStreamUri(Path, out Uri? uri))
+            return new UriBuilder(uri) { UserName = "", Password = "" }.Uri;
+
+        // UriBuilder's path argument escapes '?', so set the query separately.
+        string[] parts = Path.Split('?', 2);
+        return new UriBuilder("rtsp", Host, Port, parts[0])
+        {
+            Query = parts.Length == 2 ? parts[1] : string.Empty
+        }.Uri;
+    }
+
     public void Normalize(int gridColumns = 12, int gridRows = 12)
     {
         gridColumns = Math.Max(1, gridColumns);
         gridRows = Math.Max(1, gridRows);
         Id = string.IsNullOrWhiteSpace(Id) ? Guid.NewGuid().ToString("N") : Id.Trim();
+        // Existing compact titles follow the wall. Preserve older hidden titles and bars.
+        UseWallTitle ??= ShowTitle && !TitleBar;
+        UseWallAspect ??= Aspect is AspectMode.RespectSource or AspectMode.Contain;
         Title = Title?.Trim() ?? string.Empty;
         Host = Host?.Trim() ?? string.Empty;
         Path = Path?.Trim() ?? string.Empty;
         Username = Username?.Trim() ?? string.Empty;
         CredentialReference = CredentialReference?.Trim() ?? string.Empty;
-        H264SpsPpsBase64 = H264SpsPpsBase64?.Trim() ?? string.Empty;
-        H265VpsSpsPpsBase64 = H265VpsSpsPpsBase64?.Trim() ?? string.Empty;
+        H264SpsPpsBase64 = H264SpsPpsBase64?.Trim();
+        H265VpsSpsPpsBase64 = H265VpsSpsPpsBase64?.Trim();
+        NormalizeSourceUrl();
         Port = Math.Clamp(Port, 1, 65535);
         Column = Math.Clamp(Column, 0, Math.Max(0, gridColumns - 1));
         Row = Math.Clamp(Row, 0, Math.Max(0, gridRows - 1));
@@ -263,6 +443,8 @@ public sealed record VideoTileConfig
             Width = Math.Clamp(Width.Value, 1d, Math.Max(1d, 100d - X.Value));
             Height = Math.Clamp(Height.Value, 1d, Math.Max(1d, 100d - Y.Value));
         }
+        Zoom = Math.Clamp(Zoom, 1, 10);
+        Region = Region?.Normalize();
         BorderWidth = Math.Clamp(BorderWidth, 0, 24);
         BorderColor = NormalizeColor(BorderColor, "#e7a346");
         TitleBackgroundColor = NormalizeColor(TitleBackgroundColor, BorderColor);
@@ -288,11 +470,15 @@ public sealed record VideoTileConfig
 
 public sealed class WallResponse
 {
+    public Guid Revision { get; init; }
     public string Id { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
     public string LayoutPreset { get; init; } = string.Empty;
     public int GridColumns { get; init; }
     public int GridRows { get; init; }
+    public bool AutoHideToolbar { get; init; }
+    public TitleDisplayMode TitleDisplay { get; init; }
+    public AspectMode Aspect { get; init; }
     public int TileGap { get; init; }
     public string BackgroundColor { get; init; } = string.Empty;
     public string ForegroundColor { get; init; } = string.Empty;
@@ -306,6 +492,7 @@ public sealed class WallResponse
 
 public sealed class LayoutPresetResponse
 {
+    public string LayoutPreset { get; init; } = "custom";
     public string Id { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
     public int GridColumns { get; init; }
@@ -392,12 +579,78 @@ public sealed class TileGeometryChange
     public double Height { get; init; }
 }
 
+// Only fields changed in the inspector are sent. A source is edited as a unit so
+// credentials and endpoint details from different edits are never combined.
+public sealed class TileEditRequest
+{
+    public VideoTileConfig? Source { get; init; }
+    public string? Title { get; init; }
+    public bool? UseWallTitle { get; init; }
+    public bool? ShowTitle { get; init; }
+    public bool? TitleBar { get; init; }
+    public bool? UseWallAspect { get; init; }
+    public AspectMode? Aspect { get; init; }
+    public LayoutGeometry? Geometry { get; init; }
+    public VideoRegion? Region { get; init; }
+    public bool ResetRegion { get; init; }
+    public double? Zoom { get; init; }
+    public int? BorderWidth { get; init; }
+    public string? BorderColor { get; init; }
+    public TitleBackgroundMode? TitleBackground { get; init; }
+    public string? TitleBackgroundColor { get; init; }
+
+    public VideoTileConfig ApplyTo(VideoTileConfig tile)
+    {
+        if (Source is { } source)
+        {
+            if (source.SourceRevision != tile.SourceRevision)
+                throw new WallConflictException(ApiErrorCodes.SourceChanged, "This source changed elsewhere. Refresh before editing it.");
+            tile = tile with
+            {
+                Enabled = source.Enabled, Protocol = source.Protocol, Host = source.Host,
+                Port = source.Port, Path = source.Path, Username = source.Username,
+                Password = source.Password, Transport = source.Transport, Codec = source.Codec
+            };
+        }
+
+        return tile with
+        {
+            Title = Title ?? tile.Title,
+            UseWallTitle = UseWallTitle ?? tile.UseWallTitle,
+            ShowTitle = ShowTitle ?? tile.ShowTitle,
+            TitleBar = TitleBar ?? tile.TitleBar,
+            UseWallAspect = UseWallAspect ?? tile.UseWallAspect,
+            Aspect = Aspect ?? tile.Aspect,
+            SizeUnit = Geometry?.SizeUnit ?? tile.SizeUnit,
+            X = Geometry?.X ?? tile.X,
+            Y = Geometry?.Y ?? tile.Y,
+            Width = Geometry?.Width ?? tile.Width,
+            Height = Geometry?.Height ?? tile.Height,
+            Region = ResetRegion ? null : Region ?? tile.Region,
+            Zoom = Zoom ?? tile.Zoom,
+            BorderWidth = BorderWidth ?? tile.BorderWidth,
+            BorderColor = BorderColor ?? tile.BorderColor,
+            TitleBackground = TitleBackground ?? tile.TitleBackground,
+            TitleBackgroundColor = TitleBackgroundColor ?? tile.TitleBackgroundColor
+        };
+    }
+}
+
+public sealed class WallConflictException(string code, string message) : Exception(message)
+{
+    public string Code { get; } = code;
+}
+
 public sealed class VideoTileResponse
 {
+    public Guid SourceRevision { get; init; }
     public string Id { get; init; } = string.Empty;
     public bool Enabled { get; init; }
     public string Title { get; init; } = string.Empty;
     public bool ShowTitle { get; init; }
+    public bool TitleBar { get; init; }
+    public bool UseWallTitle { get; init; }
+    public bool UseWallAspect { get; init; }
     public SourceProtocol Protocol { get; init; }
     public string Host { get; init; } = string.Empty;
     public int Port { get; init; }
@@ -416,6 +669,8 @@ public sealed class VideoTileResponse
     public double Y { get; init; }
     public double Width { get; init; }
     public double Height { get; init; }
+    public VideoRegion? Region { get; init; }
+    public double Zoom { get; init; } = 1;
     public AspectMode Aspect { get; init; }
     public int BorderWidth { get; init; }
     public string BorderColor { get; init; } = string.Empty;
@@ -462,10 +717,14 @@ public static class WallMapper
         return new WallResponse
         {
             Id = wall.Id,
+            Revision = wall.Revision,
             Name = wall.Name,
             LayoutPreset = wall.LayoutPreset,
             GridColumns = wall.GridColumns,
             GridRows = wall.GridRows,
+            AutoHideToolbar = wall.AutoHideToolbar,
+            TitleDisplay = wall.TitleDisplay,
+            Aspect = wall.Aspect,
             TileGap = wall.TileGap,
             BackgroundColor = wall.BackgroundColor,
             ForegroundColor = wall.ForegroundColor,
@@ -476,9 +735,12 @@ public static class WallMapper
             Tiles = wall.Tiles.Select(tile => new VideoTileResponse
             {
                 Id = tile.Id,
+                SourceRevision = tile.SourceRevision,
                 Enabled = tile.Enabled,
                 Title = tile.Title,
-                ShowTitle = tile.ShowTitle,
+                UseWallTitle = tile.UseWallTitle == true,
+                ShowTitle = tile.UseWallTitle == true ? wall.TitleDisplay != TitleDisplayMode.None : tile.ShowTitle,
+                TitleBar = tile.UseWallTitle == true ? wall.TitleDisplay == TitleDisplayMode.Bar : tile.TitleBar,
                 Protocol = tile.Protocol,
                 Host = includeSourceDetails ? tile.Host : string.Empty,
                 Port = includeSourceDetails ? tile.Port : 0,
@@ -497,7 +759,10 @@ public static class WallMapper
                 Y = tile.Y ?? 0d,
                 Width = tile.Width ?? 1d,
                 Height = tile.Height ?? 1d,
-                Aspect = tile.Aspect,
+                Region = tile.Region,
+                Zoom = tile.Zoom,
+                UseWallAspect = tile.UseWallAspect == true,
+                Aspect = tile.UseWallAspect == true ? wall.Aspect : tile.Aspect,
                 BorderWidth = tile.BorderWidth,
                 BorderColor = tile.BorderColor,
                 TitleBackground = tile.TitleBackground,
@@ -513,11 +778,13 @@ public static class WallMapper
         {
             Id = preset.Id,
             Name = preset.Name,
+            LayoutPreset = preset.LayoutPreset,
             GridColumns = preset.GridColumns,
             GridRows = preset.GridRows,
             Placements = preset.Placements.Select(placement => new LayoutTilePlacement
             {
                 TileId = placement.TileId,
+                Geometry = placement.Geometry,
                 Column = placement.Column,
                 Row = placement.Row,
                 ColumnSpan = placement.ColumnSpan,

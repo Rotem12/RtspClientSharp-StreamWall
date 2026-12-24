@@ -64,6 +64,9 @@ public sealed class MediaGatewayService : IHostedService, IAsyncDisposable
              string.IsNullOrWhiteSpace(_options.HlsBaseUrl)))
             return null;
 
+        // RTSP-over-HTTP is handled by the direct player, not an HTTP playlist.
+        if (tile.Protocol == SourceProtocol.Rtsp && tile.GetRtspUri().Scheme == "http")
+            return null;
         if (!await EnsureReadyAsync(cancellationToken).ConfigureAwait(false))
             return null;
 
@@ -455,29 +458,11 @@ public sealed class MediaGatewayService : IHostedService, IAsyncDisposable
     {
         if (tile.Protocol == SourceProtocol.Rtsp)
         {
-            Uri uri;
-            if (Uri.TryCreate(tile.Path, UriKind.Absolute, out Uri? absolute) &&
-                absolute.Scheme.Equals("rtsp", StringComparison.OrdinalIgnoreCase))
+            return new UriBuilder(tile.GetRtspUri())
             {
-                var builder = new UriBuilder(absolute)
-                {
-                    UserName = tile.Username,
-                    Password = tile.Password
-                };
-                uri = builder.Uri;
-            }
-            else
-            {
-                string path = string.IsNullOrWhiteSpace(tile.Path) ? "/" : tile.Path.Trim();
-                var builder = new UriBuilder("rtsp", tile.Host, tile.Port, path)
-                {
-                    UserName = tile.Username,
-                    Password = tile.Password
-                };
-                uri = builder.Uri;
-            }
-
-            return uri.ToString();
+                UserName = Uri.EscapeDataString(tile.Username),
+                Password = Uri.EscapeDataString(tile.Password)
+            }.Uri.AbsoluteUri;
         }
 
         string scheme = tile.Protocol == SourceProtocol.Udp || tile.Transport == StreamTransport.MpegTs
