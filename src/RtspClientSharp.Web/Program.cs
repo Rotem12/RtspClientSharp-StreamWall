@@ -268,8 +268,9 @@ static IResult LoginAccess(AccessLoginRequest request, AccessControlService acce
         statusCode: StatusCodes.Status401Unauthorized);
 }
 
-static IResult LogoutAccess(AccessControlService access, StreamWallOptions options, HttpContext context)
+static IResult LogoutAccess(AccessControlService access, EditorAccessService editor, StreamWallOptions options, HttpContext context)
 {
+    editor.Revoke(context);
     access.Revoke(context);
     return Results.Ok(new AccessSessionResponse
     {
